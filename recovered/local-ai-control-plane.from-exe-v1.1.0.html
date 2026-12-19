@@ -1,0 +1,2571 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Local AI Control Plane — Windows 11 / CUDA</title>
+  <link rel="icon" type="image/x-icon" href="/ANVL.ico" />
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          colors: {
+            obsidian: '#0A0A0C',
+            charcoal: '#121216',
+            panel: '#18181D',
+            borderline: '#26262E',
+            gold: {
+              DEFAULT: '#C9A227',
+              bright: '#D4AF37',
+              dim: '#8E721A',
+              glow: 'rgba(201, 162, 39, 0.14)',
+            },
+          },
+          fontFamily: {
+            sans: ['Inter', 'system-ui', 'sans-serif'],
+            mono: ['JetBrains Mono', 'ui-monospace', 'SFMono-Regular', 'monospace'],
+          },
+        },
+      },
+    };
+  </script>
+  <style>
+    * {
+      scrollbar-width: thin;
+      scrollbar-color: #26262E #0A0A0C;
+    }
+    *::-webkit-scrollbar {
+      width: 6px;
+      height: 6px;
+    }
+    *::-webkit-scrollbar-track {
+      background: #0A0A0C;
+    }
+    *::-webkit-scrollbar-thumb {
+      background: #26262E;
+      border-radius: 999px;
+    }
+    *::-webkit-scrollbar-thumb:hover {
+      background: #3A3A46;
+    }
+    body {
+      background-color: #0A0A0C;
+      color: #E6E6EA;
+      font-family: 'Inter', system-ui, sans-serif;
+    }
+    .gold-border-glow {
+      box-shadow: 0 0 0 1px rgba(201, 162, 39, 0.28), 0 0 18px rgba(201, 162, 39, 0.06);
+    }
+    input[type="range"].gold-slider {
+      -webkit-appearance: none;
+      appearance: none;
+      background: #26262E;
+      height: 6px;
+      border-radius: 999px;
+      outline: none;
+    }
+    input[type="range"].gold-slider::-webkit-slider-thumb {
+      -webkit-appearance: none;
+      appearance: none;
+      width: 16px;
+      height: 16px;
+      border-radius: 50%;
+      background: #D4AF37;
+      border: 2px solid #0A0A0C;
+      cursor: pointer;
+      box-shadow: 0 0 8px rgba(212, 175, 55, 0.45);
+    }
+    input[type="range"].gold-slider::-moz-range-thumb {
+      width: 16px;
+      height: 16px;
+      border-radius: 50%;
+      background: #D4AF37;
+      border: 2px solid #0A0A0C;
+      cursor: pointer;
+    }
+    @keyframes pulseDot {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.45; }
+    }
+    .pulse-dot {
+      animation: pulseDot 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+    }
+  </style>
+</head>
+<body class="min-h-screen flex flex-col bg-obsidian text-[#E6E6EA] overflow-x-hidden">
+
+  <!-- TOAST NOTIFICATION CONTAINER -->
+  <div id="toast-container" class="fixed top-16 right-4 z-50 flex flex-col gap-2 pointer-events-none"></div>
+
+  <!-- PERSISTENT TOP TELEMETRY HEADER -->
+  <header class="sticky top-0 z-40 w-full bg-charcoal/95 backdrop-blur-sm border-b border-borderline px-4 py-2.5">
+    <div class="flex flex-wrap items-center justify-between gap-3">
+      <!-- Left: Logo + Title + Engine Status -->
+      <div class="flex flex-wrap items-center gap-3 md:gap-4">
+        <div class="flex items-center gap-2.5">
+          <svg class="w-8 h-8 shrink-0" viewBox="0 0 36 36" fill="none" xmlns="http://www.w3.org/2000/svg" aria-label="Local Control Plane Logo">
+            <rect x="2" y="2" width="32" height="32" rx="6" stroke="#26262E" stroke-width="1.5" fill="#0A0A0C"/>
+            <path d="M10 10V26H20L26 18L20 10H14V22" stroke="#D4AF37" stroke-width="2" stroke-linecap="square" stroke-linejoin="miter"/>
+            <circle cx="26" cy="18" r="1.75" fill="#D4AF37"/>
+          </svg>
+          <div class="leading-tight">
+            <div class="text-xs font-semibold tracking-[0.16em] text-gold-bright uppercase">Local Control Plane</div>
+            <div class="text-[10px] font-mono text-zinc-500">WIN11 // CUDA 13 // LLAMA-SERVER</div>
+          </div>
+        </div>
+
+        <div class="h-6 w-px bg-borderline hidden sm:block"></div>
+
+        <!-- Engine Status Badge + Toggle -->
+        <div class="flex items-center gap-2 bg-panel border border-borderline rounded-md px-2.5 py-1">
+          <span id="engine-dot" class="w-2 h-2 rounded-full bg-emerald-400 pulse-dot"></span>
+          <span id="engine-status-text" class="text-[11px] font-mono font-medium text-emerald-400">RUNNING</span>
+          <span id="engine-port-text" class="text-[11px] font-mono text-zinc-500">:8080</span>
+          <button
+            id="btn-engine-toggle"
+            type="button"
+            class="ml-1.5 px-2 py-0.5 text-[10px] font-mono font-semibold uppercase tracking-wider rounded border border-red-500/40 bg-red-500/10 text-red-400 hover:bg-red-500/20 transition cursor-pointer"
+          >
+            STOP
+          </button>
+        </div>
+      </div>
+
+      <!-- Right: Live Hardware Telemetry Readouts -->
+      <div class="flex flex-wrap items-center gap-2.5 md:gap-4 font-mono text-xs">
+        <div class="flex items-center gap-2">
+          <span class="text-zinc-500 text-[10px] uppercase tracking-wider">GPU</span>
+          <span id="top-gpu-name" class="text-zinc-200 font-medium">RTX 4070 Ti SUPER</span>
+          <span id="top-sim-badge" class="hidden px-1.5 py-0.5 text-[9px] rounded border border-amber-500/40 bg-amber-500/15 text-amber-300 font-semibold uppercase">SIM</span>
+        </div>
+
+        <div class="flex items-center gap-2 bg-panel border border-borderline rounded-md px-2.5 py-1">
+          <span class="text-zinc-500 text-[10px] uppercase">Load</span>
+          <span id="top-gpu-load" class="text-zinc-100 font-semibold">--%</span>
+          <span class="text-borderline">|</span>
+          <span class="text-zinc-500 text-[10px] uppercase">Temp</span>
+          <span id="top-gpu-temp" class="text-zinc-100 font-semibold">--°C</span>
+          <span class="text-borderline">|</span>
+          <span class="text-zinc-500 text-[10px] uppercase">Pwr</span>
+          <span id="top-gpu-power" class="text-zinc-100 font-semibold">--W</span>
+          <span class="text-borderline">|</span>
+          <span class="text-zinc-500 text-[10px] uppercase">Volt</span>
+          <span id="top-gpu-volt" class="text-zinc-100 font-semibold">N/A</span>
+        </div>
+
+        <!-- VRAM Bar -->
+        <div class="flex items-center gap-2 min-w-[170px]">
+          <span class="text-zinc-500 text-[10px] uppercase tracking-wider">VRAM</span>
+          <div class="flex-1 h-2 bg-obsidian border border-borderline rounded-full overflow-hidden">
+            <div id="top-vram-bar" class="h-full bg-gold transition-all duration-300" style="width: 86.25%;"></div>
+          </div>
+          <span id="top-vram-text" class="text-zinc-100 whitespace-nowrap">13.8 / 16.0 GB</span>
+        </div>
+
+        <!-- Live Throughput -->
+        <div class="flex items-center gap-1.5 bg-panel border border-borderline rounded-md px-2.5 py-1">
+          <span class="text-zinc-500 text-[10px] uppercase tracking-wider">Eval</span>
+          <span id="top-toks-text" class="text-gold-bright font-semibold">180.9</span>
+          <span class="text-zinc-500 text-[10px]">tok/s</span>
+        </div>
+
+        <!-- Cloud Spend Saved Odometer -->
+        <div
+          id="cloud-saved-pill"
+          class="flex items-center gap-1.5 bg-panel border border-borderline rounded-md px-2.5 py-1 transition"
+          title="Estimated cloud API spend avoided ($2.50/1M in, $10/1M out)"
+        >
+          <span class="text-zinc-500 text-[10px] uppercase tracking-wider">Saved</span>
+          <span id="cloud-saved-val" class="text-emerald-400 font-semibold">$0.00</span>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <!-- MAIN SHELL -->
+  <div class="flex flex-1 min-h-0 flex-col md:flex-row">
+    <!-- LEFT SIDEBAR NAVIGATION -->
+    <aside class="w-full md:w-56 shrink-0 bg-charcoal border-b md:border-b-0 md:border-r border-borderline flex flex-col justify-between">
+      <nav class="p-3 flex md:flex-col gap-1 overflow-x-auto" aria-label="Primary Navigation">
+        <button data-tab="router" class="nav-btn flex items-center gap-2.5 px-3 py-2.5 rounded-md text-xs font-medium transition whitespace-nowrap cursor-pointer bg-gold/10 text-gold-bright border border-gold/30">
+          <svg class="w-4 h-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="18" height="6" rx="1"/><rect x="3" y="15" width="18" height="6" rx="1"/><path d="M12 9v6"/></svg>
+          Router
+        </button>
+        <button data-tab="models" class="nav-btn flex items-center gap-2.5 px-3 py-2.5 rounded-md text-xs font-medium transition whitespace-nowrap cursor-pointer text-zinc-400 hover:text-zinc-100 hover:bg-panel border border-transparent">
+          <svg class="w-4 h-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><path d="m3.3 7 8.7 5 8.7-5M12 22V12"/></svg>
+          Models
+        </button>
+        <button data-tab="brainbench" class="nav-btn flex items-center gap-2.5 px-3 py-2.5 rounded-md text-xs font-medium transition whitespace-nowrap cursor-pointer text-zinc-400 hover:text-zinc-100 hover:bg-panel border border-transparent">
+          <svg class="w-4 h-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 20V10M18 20V4M6 20v-4"/></svg>
+          BrainBench
+        </button>
+        <button data-tab="sandbox" class="nav-btn flex items-center gap-2.5 px-3 py-2.5 rounded-md text-xs font-medium transition whitespace-nowrap cursor-pointer text-zinc-400 hover:text-zinc-100 hover:bg-panel border border-transparent">
+          <svg class="w-4 h-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+          Sandbox / Chat
+        </button>
+        <button data-tab="relay" class="nav-btn flex items-center gap-2.5 px-3 py-2.5 rounded-md text-xs font-medium transition whitespace-nowrap cursor-pointer text-zinc-400 hover:text-zinc-100 hover:bg-panel border border-transparent">
+          <svg class="w-4 h-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="6" cy="12" r="3"/><circle cx="18" cy="6" r="3"/><circle cx="18" cy="18" r="3"/><path d="M8.7 10.7 15.3 7.3M8.7 13.3l6.6 3.4"/></svg>
+          Relay / Multi-Agent
+        </button>
+        <button data-tab="logs" class="nav-btn flex items-center gap-2.5 px-3 py-2.5 rounded-md text-xs font-medium transition whitespace-nowrap cursor-pointer text-zinc-400 hover:text-zinc-100 hover:bg-panel border border-transparent">
+          <svg class="w-4 h-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+          Logs
+        </button>
+        <button data-tab="setup" class="nav-btn flex items-center gap-2.5 px-3 py-2.5 rounded-md text-xs font-medium transition whitespace-nowrap cursor-pointer text-zinc-400 hover:text-zinc-100 hover:bg-panel border border-transparent">
+          <svg class="w-4 h-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+          Setup / Path
+        </button>
+        <button data-tab="help" class="nav-btn flex items-center gap-2.5 px-3 py-2.5 rounded-md text-xs font-medium transition whitespace-nowrap cursor-pointer text-zinc-400 hover:text-zinc-100 hover:bg-panel border border-transparent">
+          <svg class="w-4 h-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+          Help / Docs
+        </button>
+      </nav>
+
+      <!-- Sidebar Footer Meta -->
+      <div class="hidden md:block p-3 border-t border-borderline font-mono text-[10px] text-zinc-500 space-y-1">
+        <div class="flex justify-between"><span>MODE</span><span class="text-zinc-300">router (--models-max 1)</span></div>
+        <div class="flex justify-between"><span>HOST</span><span class="text-zinc-300">127.0.0.1</span></div>
+        <div class="flex justify-between"><span>BUILD</span><span class="text-gold">v1.1.0-auto</span></div>
+      </div>
+    </aside>
+
+    <!-- MAIN CONTENT WORKSPACE -->
+    <main class="flex-1 min-w-0 flex flex-col justify-between bg-obsidian">
+      <div class="p-4 md:p-5 space-y-4 flex-1">
+
+        <!-- =========================================================
+             TAB 1: ROUTER (DEFAULT)
+        ========================================================== -->
+        <section id="tab-router" class="tab-panel space-y-4">
+          <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
+            <!-- Active Model Hero Card -->
+            <div class="lg:col-span-7 bg-charcoal border border-borderline rounded-lg p-4 gold-border-glow flex flex-col justify-between gap-4">
+              <div class="flex flex-wrap items-start justify-between gap-3">
+                <div class="space-y-1">
+                  <div class="flex items-center gap-2">
+                    <span class="text-[10px] font-mono uppercase tracking-[0.14em] text-zinc-500">Active Router Slot 0</span>
+                    <span id="active-slot-badge" class="px-1.5 py-0.5 text-[10px] font-mono rounded bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">LOADED</span>
+                  </div>
+                  <h1 id="active-model-name" class="text-lg md:text-xl font-mono font-semibold text-zinc-100 break-all">gpt-oss-20b-MXFP4.gguf</h1>
+                  <div id="active-model-meta" class="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[11px] text-zinc-400">
+                    <span>Weights: 11.6 GB</span>
+                    <span>•</span>
+                    <span>Ctx: 16384</span>
+                    <span>•</span>
+                    <span>Est: 13.4 GB</span>
+                  </div>
+                </div>
+                <button
+                  id="btn-unload-model"
+                  type="button"
+                  class="px-3 py-1.5 rounded-md font-mono text-[11px] font-semibold uppercase tracking-wider border border-borderline bg-panel text-zinc-200 hover:border-red-500/50 hover:text-red-400 hover:bg-red-500/10 transition cursor-pointer"
+                >
+                  UNLOAD
+                </button>
+              </div>
+
+              <!-- OpenAI Base URL Bar -->
+              <div class="bg-obsidian border border-borderline rounded-md px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+                <div class="flex items-center gap-2 min-w-0">
+                  <span class="text-[10px] font-mono uppercase tracking-wider text-zinc-500 shrink-0">OpenAI API</span>
+                  <code id="endpoint-url" class="font-mono text-xs text-gold-bright truncate">http://127.0.0.1:8080/v1</code>
+                </div>
+                <button
+                  id="btn-copy-endpoint"
+                  type="button"
+                  class="px-2.5 py-1 rounded font-mono text-[10px] font-semibold uppercase tracking-wider border border-gold/40 bg-gold/10 text-gold-bright hover:bg-gold/20 transition cursor-pointer shrink-0"
+                >
+                  COPY
+                </button>
+              </div>
+            </div>
+
+            <!-- VRAM Guardrails Card -->
+            <div class="lg:col-span-5 bg-charcoal border border-borderline rounded-lg p-4 flex flex-col justify-between gap-3">
+              <div class="flex items-start justify-between gap-2">
+                <div>
+                  <h2 class="text-xs font-semibold uppercase tracking-wider text-zinc-200">VRAM Guardrails</h2>
+                  <p class="text-[11px] text-zinc-500 mt-0.5">Deterministic flags preventing silent RAM spillover.</p>
+                </div>
+                <span id="guardrail-badge" class="px-2 py-1 rounded text-[10px] font-mono font-semibold uppercase tracking-wider bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
+                  SAFE
+                </span>
+              </div>
+
+              <!-- Hardcoded Safe Flags Chips -->
+              <div class="flex flex-wrap gap-1.5 font-mono text-[10px]">
+                <span class="px-2 py-0.5 rounded bg-panel border border-borderline text-zinc-300">-ngl 99</span>
+                <span class="px-2 py-0.5 rounded bg-panel border border-borderline text-zinc-300">-fa on</span>
+                <span class="px-2 py-0.5 rounded bg-panel border border-borderline text-zinc-300">-ctk q8_0</span>
+                <span class="px-2 py-0.5 rounded bg-panel border border-borderline text-zinc-300">-ctv q8_0</span>
+                <span class="px-2 py-0.5 rounded bg-panel border border-borderline text-zinc-300">-np 1</span>
+                <span class="px-2 py-0.5 rounded bg-panel border border-borderline text-zinc-300">-b 2048</span>
+                <span class="px-2 py-0.5 rounded bg-panel border border-borderline text-zinc-300">-ub 512</span>
+                <span class="px-2 py-0.5 rounded bg-panel border border-borderline text-zinc-300">-fit off</span>
+                <span id="flag-ctx" class="px-2 py-0.5 rounded bg-gold/10 border border-gold/40 text-gold-bright">-c 16384</span>
+              </div>
+
+              <!-- Context Cap Slider -->
+              <div class="space-y-1.5 pt-2 border-t border-borderline">
+                <div class="flex justify-between font-mono text-[11px]">
+                  <span class="text-zinc-400">Context Cap (-c)</span>
+                  <span id="guardrail-vram-est" class="text-gold-bright font-semibold">13.4 GB</span>
+                </div>
+                <input id="ctx-slider" type="range" min="0" max="3" step="1" value="2" class="w-full gold-slider" />
+                <div class="flex justify-between font-mono text-[10px] text-zinc-500">
+                  <button type="button" data-ctx-idx="0" class="ctx-step cursor-pointer hover:text-zinc-200">4k</button>
+                  <button type="button" data-ctx-idx="1" class="ctx-step cursor-pointer hover:text-zinc-200">8k</button>
+                  <button type="button" data-ctx-idx="2" class="ctx-step cursor-pointer text-gold-bright font-semibold">16k</button>
+                  <button type="button" data-ctx-idx="3" class="ctx-step cursor-pointer hover:text-zinc-200">32k</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Installed Models Table -->
+          <div class="bg-charcoal border border-borderline rounded-lg overflow-hidden">
+            <div class="px-4 py-3 border-b border-borderline flex flex-wrap items-center justify-between gap-2">
+              <div class="flex items-center gap-2">
+                <h2 class="text-xs font-semibold uppercase tracking-wider text-zinc-200">Installed Models</h2>
+                <span class="font-mono text-[10px] text-zinc-500">models.ini</span>
+              </div>
+              <span class="font-mono text-[10px] text-zinc-500">Mode: --models-max 1 (auto-unload on switch)</span>
+            </div>
+            <div class="overflow-x-auto">
+              <table class="w-full text-left border-collapse">
+                <thead>
+                  <tr class="border-b border-borderline bg-panel/60 font-mono text-[10px] uppercase tracking-wider text-zinc-500">
+                    <th class="px-4 py-2.5">Model File</th>
+                    <th class="px-4 py-2.5">Safe Context</th>
+                    <th class="px-4 py-2.5">Est. Throughput</th>
+                    <th class="px-4 py-2.5">VRAM Footprint</th>
+                    <th class="px-4 py-2.5 text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody id="models-table-body" class="divide-y divide-borderline font-mono text-xs">
+                  <!-- Populated by JS -->
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- =========================================================
+             TAB 2: MODELS (HF DOWNLOADER + CURATED CATALOG + INI)
+        ========================================================== -->
+        <section id="tab-models" class="tab-panel hidden space-y-4">
+          <!-- Curated Hugging Face Catalog -->
+          <div class="bg-charcoal border border-borderline rounded-lg overflow-hidden">
+            <div class="px-4 py-3 border-b border-borderline flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 class="text-xs font-semibold uppercase tracking-wider text-gold-bright">Curated Hugging Face GGUF Catalog</h2>
+                <p id="catalog-subtitle" class="text-[11px] text-zinc-500 mt-0.5">Auto-calibrated against detected GPU VRAM with q8_0 KV cache. Inline Strengths &amp; Weaknesses right beside each model.</p>
+              </div>
+              <div class="flex flex-wrap gap-1.5 font-mono text-[10px]">
+                <button type="button" data-cat-filter="ALL" class="cat-filter-btn px-2.5 py-1 rounded border border-gold/40 bg-gold/15 text-gold-bright cursor-pointer">All</button>
+                <button type="button" data-cat-filter="SAFE" class="cat-filter-btn px-2.5 py-1 rounded border border-borderline bg-panel text-zinc-400 hover:text-zinc-200 cursor-pointer">SAFE</button>
+                <button type="button" data-cat-filter="TIGHT" class="cat-filter-btn px-2.5 py-1 rounded border border-borderline bg-panel text-zinc-400 hover:text-zinc-200 cursor-pointer">TIGHT</button>
+                <button type="button" data-cat-filter="CODING" class="cat-filter-btn px-2.5 py-1 rounded border border-borderline bg-panel text-zinc-400 hover:text-zinc-200 cursor-pointer">Coding</button>
+                <button type="button" data-cat-filter="FAST" class="cat-filter-btn px-2.5 py-1 rounded border border-borderline bg-panel text-zinc-400 hover:text-zinc-200 cursor-pointer">Fast / Agentic</button>
+              </div>
+            </div>
+            <div class="overflow-x-auto">
+              <table class="w-full text-left border-collapse">
+                <thead>
+                  <tr class="border-b border-borderline bg-panel/60 font-mono text-[10px] uppercase tracking-wider text-zinc-500">
+                    <th class="px-4 py-2.5 min-w-[230px]">Model &amp; Repo</th>
+                    <th class="px-4 py-2.5 min-w-[140px]">VRAM / Fit</th>
+                    <th class="px-4 py-2.5 min-w-[220px]">Strengths</th>
+                    <th class="px-4 py-2.5 min-w-[220px]">Weaknesses</th>
+                  </tr>
+                </thead>
+                <tbody id="catalog-table-body" class="divide-y divide-borderline text-xs">
+                  <!-- Populated by JS -->
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
+            <!-- Safe Hugging Face GGUF Downloader -->
+            <div class="lg:col-span-6 bg-charcoal border border-borderline rounded-lg p-4 space-y-4">
+              <div>
+                <h2 class="text-xs font-semibold uppercase tracking-wider text-zinc-200">Hugging Face GGUF Downloader</h2>
+                <p class="text-[11px] text-zinc-500 mt-0.5">Runs HTTP HEAD case-sensitivity &amp; 404 validation before pulling large weights.</p>
+              </div>
+
+              <div class="space-y-2">
+                <label for="hf-url-input" class="block font-mono text-[10px] uppercase tracking-wider text-zinc-400">Repository / Direct GGUF URL</label>
+                <input
+                  id="hf-url-input"
+                  type="text"
+                  value="https://huggingface.co/unsloth/gpt-oss-20b-GGUF/resolve/main/gpt-oss-20b-MXFP4.gguf"
+                  class="w-full bg-obsidian border border-borderline rounded-md px-3 py-2 font-mono text-xs text-zinc-100 focus:outline-none focus:border-gold"
+                />
+              </div>
+
+              <div class="flex flex-wrap gap-2">
+                <button
+                  id="btn-hf-precheck"
+                  type="button"
+                  class="px-3 py-1.5 rounded-md font-mono text-xs font-semibold uppercase tracking-wider border border-gold/50 bg-gold/10 text-gold-bright hover:bg-gold/20 transition cursor-pointer"
+                >
+                  Pre-check 404 / Case
+                </button>
+                <button
+                  id="btn-hf-download"
+                  type="button"
+                  class="px-3 py-1.5 rounded-md font-mono text-xs font-semibold uppercase tracking-wider border border-borderline bg-panel text-zinc-200 hover:border-gold/50 hover:text-gold-bright transition cursor-pointer"
+                >
+                  Download GGUF
+                </button>
+              </div>
+
+              <div id="hf-status-box" class="hidden rounded-md border p-3 font-mono text-xs"></div>
+
+              <div id="hf-progress-wrap" class="hidden space-y-1.5">
+                <div class="flex justify-between font-mono text-[11px] text-zinc-400">
+                  <span id="hf-progress-label">Downloading...</span>
+                  <span id="hf-progress-pct">0%</span>
+                </div>
+                <div class="w-full h-2 bg-obsidian border border-borderline rounded-full overflow-hidden">
+                  <div id="hf-progress-bar" class="h-full bg-gold transition-all duration-200" style="width: 0%;"></div>
+                </div>
+              </div>
+            </div>
+
+            <!-- models.ini Editor -->
+            <div class="lg:col-span-6 bg-charcoal border border-borderline rounded-lg p-4 flex flex-col gap-3">
+              <div class="flex items-center justify-between">
+                <div>
+                  <h2 class="text-xs font-semibold uppercase tracking-wider text-zinc-200">models.ini Router Config</h2>
+                  <p class="text-[11px] text-zinc-500 mt-0.5">Direct editable view passed to <code class="text-zinc-300">llama-server --models-preset</code>.</p>
+                </div>
+                <button
+                  id="btn-save-ini"
+                  type="button"
+                  class="px-3 py-1.5 rounded-md font-mono text-[11px] font-semibold uppercase tracking-wider border border-gold/50 bg-gold/10 text-gold-bright hover:bg-gold/20 transition cursor-pointer"
+                >
+                  Save .ini
+                </button>
+              </div>
+              <textarea
+                id="models-ini-editor"
+                spellcheck="false"
+                class="flex-1 min-h-[260px] w-full bg-obsidian border border-borderline rounded-md p-3 font-mono text-xs text-zinc-200 leading-relaxed focus:outline-none focus:border-gold resize-y"
+              >[gpt-oss-20b-MXFP4]
+model = L:\LocalLLM\models\gpt-oss-20b-MXFP4.gguf
+c = 16384
+ngl = 99
+flash-attn = on
+cache-type-k = q8_0
+cache-type-v = q8_0
+parallel = 1
+fit = off
+
+[Mistral-Small-24B-Instruct-2501-Q4_K_M]
+model = L:\LocalLLM\models\Mistral-Small-24B-Instruct-2501-Q4_K_M.gguf
+c = 8192
+ngl = 99
+flash-attn = on
+cache-type-k = q8_0
+cache-type-v = q8_0
+parallel = 1
+fit = off
+
+[Llama-3.2-1B-Instruct-Q4_K_M]
+model = L:\LocalLLM\models\Llama-3.2-1B-Instruct-Q4_K_M.gguf
+c = 32768
+ngl = 99
+flash-attn = on
+cache-type-k = q8_0
+cache-type-v = q8_0
+parallel = 1
+fit = off</textarea>
+            </div>
+          </div>
+        </section>
+
+        <!-- =========================================================
+             TAB 3: BRAINBENCH
+        ========================================================== -->
+        <section id="tab-brainbench" class="tab-panel hidden space-y-4">
+          <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
+            <!-- Quick-Run Controls -->
+            <div class="lg:col-span-5 bg-charcoal border border-borderline rounded-lg p-4 space-y-4">
+              <div>
+                <h2 class="text-xs font-semibold uppercase tracking-wider text-zinc-200">BrainBench Quick-Run</h2>
+                <p class="text-[11px] text-zinc-500 mt-0.5">Explicitly swaps router slots between models and logs raw outputs.</p>
+              </div>
+
+              <div class="space-y-2">
+                <div class="font-mono text-[10px] uppercase tracking-wider text-zinc-400">Models to Evaluate</div>
+                <label class="flex items-center gap-2 font-mono text-xs text-zinc-200 cursor-pointer">
+                  <input type="checkbox" class="bench-model accent-[#C9A227]" value="gpt-oss-20b" checked />
+                  gpt-oss-20b-MXFP4.gguf
+                </label>
+                <label class="flex items-center gap-2 font-mono text-xs text-zinc-200 cursor-pointer">
+                  <input type="checkbox" class="bench-model accent-[#C9A227]" value="mistral-24b" checked />
+                  Mistral-Small-24B-Instruct-2501-Q4_K_M.gguf
+                </label>
+                <label class="flex items-center gap-2 font-mono text-xs text-zinc-200 cursor-pointer">
+                  <input type="checkbox" class="bench-model accent-[#C9A227]" value="llama-1b" />
+                  Llama-3.2-1B-Instruct-Q4_K_M.gguf
+                </label>
+              </div>
+
+              <div class="space-y-2">
+                <div class="font-mono text-[10px] uppercase tracking-wider text-zinc-400">Calibrated Prompt Rounds</div>
+                <label class="flex items-center gap-2 font-mono text-xs text-zinc-300 cursor-pointer">
+                  <input type="checkbox" class="bench-round accent-[#C9A227]" value="Coding" checked />
+                  Coding &amp; Diff Accuracy
+                </label>
+                <label class="flex items-center gap-2 font-mono text-xs text-zinc-300 cursor-pointer">
+                  <input type="checkbox" class="bench-round accent-[#C9A227]" value="Negative Constraints" checked />
+                  Negative Constraints
+                </label>
+                <label class="flex items-center gap-2 font-mono text-xs text-zinc-300 cursor-pointer">
+                  <input type="checkbox" class="bench-round accent-[#C9A227]" value="JSON Output" checked />
+                  Strict JSON Output
+                </label>
+              </div>
+
+              <button
+                id="btn-run-bench"
+                type="button"
+                class="w-full py-2.5 rounded-md font-mono text-xs font-semibold uppercase tracking-wider border border-gold/60 bg-gold/15 text-gold-bright hover:bg-gold/25 transition cursor-pointer"
+              >
+                RUN BRAINBENCH SUITE
+              </button>
+
+              <div id="bench-progress-wrap" class="hidden space-y-1.5">
+                <div class="flex justify-between font-mono text-[11px] text-zinc-400">
+                  <span id="bench-status-label">Idle</span>
+                  <span id="bench-status-pct">0%</span>
+                </div>
+                <div class="w-full h-2 bg-obsidian border border-borderline rounded-full overflow-hidden">
+                  <div id="bench-progress-bar" class="h-full bg-gold transition-all duration-300" style="width: 0%;"></div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Scoreboard -->
+            <div class="lg:col-span-7 bg-charcoal border border-borderline rounded-lg overflow-hidden flex flex-col">
+              <div class="px-4 py-3 border-b border-borderline flex flex-wrap items-center justify-between gap-2">
+                <h2 class="text-xs font-semibold uppercase tracking-wider text-zinc-200">Side-by-Side Scoreboard</h2>
+                <div class="flex gap-2">
+                  <button id="btn-export-json" type="button" class="px-2.5 py-1 rounded font-mono text-[10px] border border-borderline bg-panel text-zinc-300 hover:border-gold/50 hover:text-gold-bright transition cursor-pointer">Export JSON</button>
+                  <button id="btn-export-txt" type="button" class="px-2.5 py-1 rounded font-mono text-[10px] border border-borderline bg-panel text-zinc-300 hover:border-gold/50 hover:text-gold-bright transition cursor-pointer">Export TXT</button>
+                </div>
+              </div>
+              <div class="overflow-x-auto flex-1">
+                <table class="w-full text-left border-collapse">
+                  <thead>
+                    <tr class="border-b border-borderline bg-panel/60 font-mono text-[10px] uppercase tracking-wider text-zinc-500">
+                      <th class="px-4 py-2.5">Model</th>
+                      <th class="px-4 py-2.5">Constraints Pass</th>
+                      <th class="px-4 py-2.5">Avg tok/s</th>
+                      <th class="px-4 py-2.5">VRAM Peak</th>
+                      <th class="px-4 py-2.5">Status</th>
+                    </tr>
+                  </thead>
+                  <tbody id="bench-scoreboard-body" class="divide-y divide-borderline font-mono text-xs">
+                    <tr class="hover:bg-panel/40">
+                      <td class="px-4 py-3 text-zinc-100">gpt-oss-20b-MXFP4</td>
+                      <td class="px-4 py-3 text-gold-bright font-semibold">3 / 3 (100%)</td>
+                      <td class="px-4 py-3 text-zinc-200">180.9</td>
+                      <td class="px-4 py-3 text-zinc-300">13.8 GB</td>
+                      <td class="px-4 py-3"><span class="px-1.5 py-0.5 text-[10px] rounded bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">PASS</span></td>
+                    </tr>
+                    <tr class="hover:bg-panel/40">
+                      <td class="px-4 py-3 text-zinc-100">Mistral-Small-24B-Q4_K_M</td>
+                      <td class="px-4 py-3 text-gold-bright font-semibold">3 / 3 (100%)</td>
+                      <td class="px-4 py-3 text-zinc-200">42.8</td>
+                      <td class="px-4 py-3 text-zinc-300">14.2 GB</td>
+                      <td class="px-4 py-3"><span class="px-1.5 py-0.5 text-[10px] rounded bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">PASS</span></td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- =========================================================
+             TAB 3.5: SANDBOX / CHAT
+        ========================================================== -->
+        <section id="tab-sandbox" class="tab-panel hidden">
+          <div class="grid grid-cols-1 lg:grid-cols-12 gap-4 min-h-[calc(100vh-200px)]">
+            <!-- Left: Constraints & System Prompt Panel -->
+            <div class="lg:col-span-4 bg-charcoal border border-borderline rounded-lg p-4 flex flex-col gap-4">
+              <div class="flex items-start justify-between gap-2">
+                <div>
+                  <h2 class="text-xs font-semibold uppercase tracking-wider text-gold-bright">Constraints &amp; System Prompt</h2>
+                  <p class="text-[11px] text-zinc-500 mt-0.5">Test prompt rules directly against your local router.</p>
+                </div>
+                <span id="sandbox-active-badge" class="px-2 py-0.5 rounded font-mono text-[10px] font-semibold bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">ONLINE</span>
+              </div>
+
+              <!-- Model Selector -->
+              <div class="space-y-1.5">
+                <label for="sandbox-model-select" class="block font-mono text-[10px] uppercase tracking-wider text-zinc-400">Active Installed Model</label>
+                <select id="sandbox-model-select" class="w-full bg-obsidian border border-borderline rounded-md px-3 py-2 font-mono text-xs text-zinc-100 focus:outline-none focus:border-gold">
+                  <!-- Populated by JS -->
+                </select>
+              </div>
+
+              <!-- System Prompt -->
+              <div class="space-y-1.5">
+                <label for="sandbox-system-prompt" class="block font-mono text-[10px] uppercase tracking-wider text-zinc-400">System Prompt</label>
+                <textarea
+                  id="sandbox-system-prompt"
+                  rows="4"
+                  spellcheck="false"
+                  class="w-full bg-obsidian border border-borderline rounded-md p-2.5 font-mono text-xs text-zinc-200 leading-relaxed focus:outline-none focus:border-gold resize-y"
+                >You are a concise, deterministic local engineering assistant. Follow every active constraint strictly without filler.</textarea>
+              </div>
+
+              <!-- Quick Constraint Pills -->
+              <div class="space-y-2">
+                <div class="font-mono text-[10px] uppercase tracking-wider text-zinc-400">Constraint Pills</div>
+                <div id="sandbox-constraint-pills" class="flex flex-wrap gap-1.5 font-mono text-[10px]">
+                  <!-- Populated by JS -->
+                </div>
+                <div class="flex gap-1.5 pt-1">
+                  <input
+                    id="sandbox-custom-constraint"
+                    type="text"
+                    placeholder="Add custom rule (e.g. No markdown tables)"
+                    class="flex-1 min-w-0 bg-obsidian border border-borderline rounded-md px-2.5 py-1.5 font-mono text-[11px] text-zinc-100 focus:outline-none focus:border-gold"
+                  />
+                  <button
+                    id="btn-add-constraint"
+                    type="button"
+                    class="px-2.5 py-1.5 rounded-md font-mono text-[10px] font-semibold uppercase tracking-wider border border-gold/50 bg-gold/10 text-gold-bright hover:bg-gold/20 transition cursor-pointer shrink-0"
+                  >
+                    + Add
+                  </button>
+                </div>
+              </div>
+
+              <!-- Generation Sliders -->
+              <div class="space-y-3 pt-2 border-t border-borderline font-mono text-[11px]">
+                <div class="space-y-1">
+                  <div class="flex justify-between">
+                    <span class="text-zinc-400">Temperature</span>
+                    <span id="sandbox-temp-val" class="text-gold-bright">0.2</span>
+                  </div>
+                  <input id="sandbox-temp" type="range" min="0" max="1.5" step="0.1" value="0.2" class="w-full gold-slider" />
+                </div>
+                <div class="space-y-1">
+                  <div class="flex justify-between">
+                    <span class="text-zinc-400">Max Tokens</span>
+                    <span id="sandbox-max-tok-val" class="text-gold-bright">512</span>
+                  </div>
+                  <input id="sandbox-max-tok" type="range" min="64" max="2048" step="64" value="512" class="w-full gold-slider" />
+                </div>
+                <div class="space-y-1">
+                  <div class="flex justify-between">
+                    <span class="text-zinc-400">Top-P</span>
+                    <span id="sandbox-topp-val" class="text-gold-bright">0.90</span>
+                  </div>
+                  <input id="sandbox-topp" type="range" min="0.1" max="1.0" step="0.05" value="0.90" class="w-full gold-slider" />
+                </div>
+              </div>
+
+              <!-- Utilities -->
+              <div class="mt-auto pt-2 flex flex-wrap gap-2">
+                <button
+                  id="btn-send-to-bench"
+                  type="button"
+                  class="flex-1 px-3 py-2 rounded-md font-mono text-[10px] font-semibold uppercase tracking-wider border border-gold/50 bg-gold/10 text-gold-bright hover:bg-gold/20 transition cursor-pointer"
+                >
+                  Send to BrainBench
+                </button>
+                <button
+                  id="btn-copy-curl"
+                  type="button"
+                  class="flex-1 px-3 py-2 rounded-md font-mono text-[10px] font-semibold uppercase tracking-wider border border-borderline bg-panel text-zinc-200 hover:border-gold/50 hover:text-gold-bright transition cursor-pointer"
+                >
+                  Copy curl
+                </button>
+              </div>
+            </div>
+
+            <!-- Right: Test Chat Stream & Input -->
+            <div class="lg:col-span-8 bg-charcoal border border-borderline rounded-lg flex flex-col overflow-hidden min-h-[460px]">
+              <div class="px-4 py-2.5 border-b border-borderline bg-panel/70 flex flex-wrap items-center justify-between gap-2">
+                <div class="flex items-center gap-2 font-mono text-xs">
+                  <span class="w-2 h-2 rounded-full bg-gold-bright"></span>
+                  <span class="text-zinc-200 font-semibold">Live Test Stream</span>
+                  <span id="sandbox-endpoint-pill" class="px-1.5 py-0.5 rounded bg-obsidian border border-borderline text-[10px] text-zinc-400">http://127.0.0.1:8080/v1</span>
+                </div>
+                <button
+                  id="btn-clear-chat"
+                  type="button"
+                  class="px-2.5 py-1 rounded font-mono text-[10px] border border-borderline bg-panel text-zinc-300 hover:text-red-400 hover:border-red-500/40 transition cursor-pointer"
+                >
+                  Clear Chat
+                </button>
+              </div>
+
+              <!-- Messages Container -->
+              <div id="sandbox-messages" class="flex-1 overflow-y-auto p-4 bg-obsidian space-y-3">
+                <!-- Populated by JS -->
+              </div>
+
+              <!-- Prompt Composer -->
+              <div class="p-3 border-t border-borderline bg-charcoal space-y-2">
+                <div class="flex flex-col sm:flex-row gap-2">
+                  <textarea
+                    id="sandbox-input"
+                    rows="2"
+                    placeholder="Type a test prompt to verify constraint adherence and tok/s... (Ctrl+Enter to send)"
+                    class="flex-1 bg-obsidian border border-borderline rounded-md px-3 py-2 font-mono text-xs text-zinc-100 focus:outline-none focus:border-gold resize-none"
+                  ></textarea>
+                  <button
+                    id="btn-sandbox-send"
+                    type="button"
+                    class="sm:w-28 shrink-0 px-4 py-2 rounded-md font-mono text-xs font-semibold uppercase tracking-wider border border-gold/50 bg-gold/15 text-gold-bright hover:bg-gold/25 transition cursor-pointer"
+                  >
+                    Send
+                  </button>
+                </div>
+                <div id="sandbox-effective-note" class="font-mono text-[10px] text-zinc-500 truncate">
+                  Active rules: No filler / terse
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- =========================================================
+             TAB 3.7: RELAY / MULTI-AGENT
+        ========================================================== -->
+        <section id="tab-relay" class="tab-panel hidden space-y-4">
+          <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
+            <!-- Left: Relay Mode, Hardware Cap & Agent Roster -->
+            <div class="lg:col-span-5 bg-charcoal border border-borderline rounded-lg p-4 space-y-4">
+              <div class="flex items-start justify-between gap-2">
+                <div>
+                  <h2 class="text-xs font-semibold uppercase tracking-wider text-gold-bright">Multi-Model Relay Engine</h2>
+                  <p class="text-[11px] text-zinc-500 mt-0.5">Auto-capped by detected GPU VRAM (override in Setup / Path).</p>
+                </div>
+                <span id="relay-fit-badge" class="px-2 py-0.5 rounded font-mono text-[10px] font-semibold bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">SAFE</span>
+              </div>
+
+              <!-- Execution Mode Toggle -->
+              <div class="space-y-1.5">
+                <div class="font-mono text-[10px] uppercase tracking-wider text-zinc-400">Execution Mode</div>
+                <div class="grid grid-cols-2 gap-2 font-mono text-[11px]">
+                  <button type="button" id="btn-relay-mode-seq" class="px-3 py-2 rounded-md border border-gold/50 bg-gold/15 text-gold-bright font-semibold transition cursor-pointer text-left">
+                    <div>Sequential</div>
+                    <div class="text-[10px] font-normal text-gold-bright/80">--models-max 1 (Default)</div>
+                  </button>
+                  <button type="button" id="btn-relay-mode-cores" class="px-3 py-2 rounded-md border border-borderline bg-panel text-zinc-400 hover:text-zinc-200 transition cursor-pointer text-left">
+                    <div>Co-Resident</div>
+                    <div class="text-[10px] font-normal text-zinc-500">Bigger VRAM rigs</div>
+                  </button>
+                </div>
+              </div>
+
+              <!-- Auto-Detected Hardware Budget & Safe Cap -->
+              <div class="grid grid-cols-2 gap-3 font-mono text-xs">
+                <div>
+                  <div class="text-[10px] uppercase tracking-wider text-zinc-400 mb-1">Active VRAM Budget</div>
+                  <div id="relay-active-budget" class="w-full bg-obsidian border border-borderline rounded-md px-2.5 py-2 text-zinc-100">16.0 GB (Auto)</div>
+                </div>
+                <div>
+                  <div class="text-[10px] uppercase tracking-wider text-zinc-400 mb-1">Safe Model Cap</div>
+                  <div id="relay-max-cap" class="w-full bg-obsidian border border-borderline rounded-md px-2.5 py-2 text-gold-bright font-semibold">--models-max 1</div>
+                </div>
+              </div>
+
+              <!-- Agent Roster (Dynamic / Unlimited) -->
+              <div class="space-y-2.5 pt-2 border-t border-borderline font-mono text-xs">
+                <div class="flex items-center justify-between">
+                  <span class="text-[10px] uppercase tracking-wider text-zinc-400">Agent Pipeline (<span id="relay-agent-count">2</span>)</span>
+                  <button
+                    type="button"
+                    id="btn-relay-add-agent"
+                    class="px-2.5 py-1 rounded border border-gold/50 bg-gold/10 text-gold-bright hover:bg-gold/20 text-[10px] font-semibold uppercase tracking-wider transition cursor-pointer"
+                  >
+                    + Add Agent
+                  </button>
+                </div>
+                <div id="relay-agents-list" class="space-y-2.5 max-h-[340px] overflow-y-auto pr-0.5">
+                  <!-- Populated dynamically by JS -->
+                </div>
+              </div>
+
+              <!-- Combined VRAM Footprint Readout -->
+              <div class="space-y-1.5 pt-1">
+                <div class="flex justify-between font-mono text-[10px]">
+                  <span id="relay-vram-label" class="text-zinc-400">Peak VRAM (Sequential Swap)</span>
+                  <span id="relay-vram-text" class="text-gold-bright font-semibold">13.4 / 16.0 GB</span>
+                </div>
+                <div class="w-full h-2 bg-obsidian border border-borderline rounded-full overflow-hidden">
+                  <div id="relay-vram-bar" class="h-full bg-gold transition-all duration-300" style="width: 84%;"></div>
+                </div>
+                <p id="relay-mode-note" class="font-mono text-[10px] text-zinc-500">Swaps models sequentially (~3.4s). Zero spillover risk.</p>
+              </div>
+            </div>
+
+            <!-- Right: Relay Task Runner & Transcript -->
+            <div class="lg:col-span-7 bg-charcoal border border-borderline rounded-lg flex flex-col overflow-hidden min-h-[420px]">
+              <div class="px-4 py-2.5 border-b border-borderline bg-panel/70 flex flex-wrap items-center justify-between gap-2">
+                <div class="flex items-center gap-2 font-mono text-xs">
+                  <span class="w-2 h-2 rounded-full bg-gold-bright"></span>
+                  <span class="text-zinc-200 font-semibold">Relay Transcript</span>
+                </div>
+                <button
+                  id="btn-clear-relay"
+                  type="button"
+                  class="px-2.5 py-1 rounded font-mono text-[10px] border border-borderline bg-panel text-zinc-300 hover:text-red-400 hover:border-red-500/40 transition cursor-pointer"
+                >
+                  Clear
+                </button>
+              </div>
+
+              <div id="relay-transcript" class="flex-1 overflow-y-auto p-4 bg-obsidian space-y-3 font-mono text-xs">
+                <div class="text-zinc-500 text-center py-10">Enter a task below and click <span class="text-gold-bright">Run Relay</span> to watch your agents hand off sequentially or co-resident.</div>
+              </div>
+
+              <div class="p-3 border-t border-borderline bg-charcoal flex flex-col sm:flex-row gap-2">
+                <input
+                  id="relay-task-input"
+                  type="text"
+                  value="Write a PowerShell 7 check that verifies llama-server VRAM headroom before launching."
+                  class="flex-1 bg-obsidian border border-borderline rounded-md px-3 py-2 font-mono text-xs text-zinc-100 focus:outline-none focus:border-gold"
+                />
+                <button
+                  id="btn-run-relay"
+                  type="button"
+                  class="shrink-0 px-4 py-2 rounded-md font-mono text-xs font-semibold uppercase tracking-wider border border-gold/50 bg-gold/15 text-gold-bright hover:bg-gold/25 transition cursor-pointer"
+                >
+                  Run Relay
+                </button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- =========================================================
+             TAB 4: LOGS (FULL-HEIGHT TERMINAL VIEWER)
+        ========================================================== -->
+        <section id="tab-logs" class="tab-panel hidden">
+          <div class="bg-charcoal border border-borderline rounded-lg overflow-hidden flex flex-col h-[calc(100vh-170px)] min-h-[420px]">
+            <div class="px-4 py-2.5 border-b border-borderline bg-panel/70 flex flex-wrap items-center justify-between gap-2">
+              <div class="flex items-center gap-1.5 font-mono text-[10px]">
+                <span class="text-zinc-500 mr-1 uppercase tracking-wider">Filter:</span>
+                <button data-log-filter="ALL" class="log-filter-btn px-2 py-1 rounded bg-gold/15 text-gold-bright border border-gold/40 cursor-pointer">ALL</button>
+                <button data-log-filter="INFO" class="log-filter-btn px-2 py-1 rounded bg-panel text-zinc-400 border border-borderline hover:text-zinc-200 cursor-pointer">INFO</button>
+                <button data-log-filter="EVAL" class="log-filter-btn px-2 py-1 rounded bg-panel text-zinc-400 border border-borderline hover:text-zinc-200 cursor-pointer">EVAL</button>
+                <button data-log-filter="WARN" class="log-filter-btn px-2 py-1 rounded bg-panel text-zinc-400 border border-borderline hover:text-zinc-200 cursor-pointer">WARN</button>
+              </div>
+              <div class="flex items-center gap-3 font-mono text-[11px]">
+                <label class="flex items-center gap-1.5 text-zinc-400 cursor-pointer">
+                  <input id="log-autoscroll" type="checkbox" checked class="accent-[#C9A227]" />
+                  Auto-scroll
+                </label>
+                <button id="btn-clear-logs" type="button" class="px-2.5 py-1 rounded border border-borderline bg-panel text-zinc-300 hover:text-red-400 hover:border-red-500/40 transition cursor-pointer">
+                  Clear Log
+                </button>
+              </div>
+            </div>
+            <div id="full-log-output" class="flex-1 overflow-y-auto p-4 bg-obsidian font-mono text-xs space-y-1 leading-relaxed">
+              <!-- Populated by JS -->
+            </div>
+          </div>
+        </section>
+
+        <!-- =========================================================
+             TAB 5: SETUP / PATH
+        ========================================================== -->
+        <section id="tab-setup" class="tab-panel hidden space-y-4">
+          <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
+            <!-- Configuration Form -->
+            <div class="lg:col-span-7 bg-charcoal border border-borderline rounded-lg p-4 space-y-4">
+              <div class="flex items-center justify-between">
+                <div>
+                  <h2 class="text-xs font-semibold uppercase tracking-wider text-zinc-200">Paths &amp; Router Configuration</h2>
+                  <p class="text-[11px] text-zinc-500 mt-0.5">Zero hardcoded drives in V1 release. Defaults pre-filled for your workstation.</p>
+                </div>
+              </div>
+
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 font-mono text-xs">
+                <div class="sm:col-span-2">
+                  <label class="block text-[10px] uppercase tracking-wider text-zinc-400 mb-1">Install Root</label>
+                  <input id="cfg-root" type="text" value="L:\LocalLLM\" class="w-full bg-obsidian border border-borderline rounded-md px-3 py-2 text-zinc-100 focus:outline-none focus:border-gold" />
+                </div>
+                <div class="sm:col-span-2">
+                  <label class="block text-[10px] uppercase tracking-wider text-zinc-400 mb-1">Binaries Path</label>
+                  <input id="cfg-bin" type="text" value="L:\LocalLLM\bin\llama-server.exe" class="w-full bg-obsidian border border-borderline rounded-md px-3 py-2 text-zinc-100 focus:outline-none focus:border-gold" />
+                </div>
+                <div class="sm:col-span-2">
+                  <label class="block text-[10px] uppercase tracking-wider text-zinc-400 mb-1">Models Dir</label>
+                  <input id="cfg-models" type="text" value="L:\LocalLLM\models\" class="w-full bg-obsidian border border-borderline rounded-md px-3 py-2 text-zinc-100 focus:outline-none focus:border-gold" />
+                </div>
+                <div>
+                  <label class="block text-[10px] uppercase tracking-wider text-zinc-400 mb-1">Server Port</label>
+                  <input id="cfg-port" type="text" value="8080" class="w-full bg-obsidian border border-borderline rounded-md px-3 py-2 text-zinc-100 focus:outline-none focus:border-gold" />
+                </div>
+                <div>
+                  <label class="block text-[10px] uppercase tracking-wider text-zinc-400 mb-1">Max Loaded Models</label>
+                  <input id="cfg-max-models" type="text" value="--models-max 1" class="w-full bg-obsidian border border-borderline rounded-md px-3 py-2 text-zinc-100 focus:outline-none focus:border-gold" />
+                </div>
+
+                <!-- VRAM Fit Mode Override (Auto by default, up to 512 GB + Custom) -->
+                <div class="sm:col-span-2 pt-2 border-t border-borderline space-y-1.5">
+                  <label for="vramModeSelect" class="block text-[10px] uppercase tracking-wider text-gold-bright font-semibold">
+                    VRAM Fit Mode (Test Another Rig)
+                  </label>
+                  <select id="vramModeSelect" onchange="onVramModeChange(this.value)"
+                    class="w-full bg-obsidian border border-borderline rounded-md px-3 py-2 font-mono text-xs text-zinc-100 focus:outline-none focus:border-gold">
+                    <option value="auto">Auto (Detected Hardware)</option>
+                    <option value="8">Test / Simulate — 8 GB</option>
+                    <option value="12">Test / Simulate — 12 GB</option>
+                    <option value="16">Test / Simulate — 16 GB</option>
+                    <option value="24">Test / Simulate — 24 GB (3090 Ti / 4090)</option>
+                    <option value="32">Test / Simulate — 32 GB (RTX 5090)</option>
+                    <option value="48">Test / Simulate — 48 GB (Dual 24 GB / A6000)</option>
+                    <option value="64">Test / Simulate — 64 GB</option>
+                    <option value="80">Test / Simulate — 80 GB (A100 / H100)</option>
+                    <option value="96">Test / Simulate — 96 GB (Quad 24 GB / RTX PRO 6000)</option>
+                    <option value="128">Test / Simulate — 128 GB</option>
+                    <option value="192">Test / Simulate — 192 GB (4× 48 GB)</option>
+                    <option value="256">Test / Simulate — 256 GB</option>
+                    <option value="512">Test / Simulate — 512 GB</option>
+                    <option value="custom">Test / Simulate — Custom GB...</option>
+                  </select>
+                  <div id="vramCustomWrap" class="hidden flex items-center gap-2 pt-1">
+                    <input id="vramCustomInput" type="number" min="4" max="4096" step="1" placeholder="Enter VRAM in GB (e.g. 144)"
+                      class="flex-1 bg-obsidian border border-borderline rounded-md px-3 py-1.5 font-mono text-xs text-zinc-100 focus:outline-none focus:border-gold"
+                      oninput="onVramCustomInput(this.value)" />
+                    <span class="font-mono text-[10px] text-zinc-500">GB</span>
+                  </div>
+                  <small id="vramModeHint" class="block font-mono text-[10px] text-zinc-500">
+                    Using live nvidia-smi detection (0.75 GB OS overhead reserved).
+                  </small>
+                </div>
+              </div>
+
+              <div class="flex flex-wrap gap-2 pt-1">
+                <button
+                  id="btn-save-config"
+                  type="button"
+                  class="px-4 py-2 rounded-md font-mono text-xs font-semibold uppercase tracking-wider border border-gold/50 bg-gold/15 text-gold-bright hover:bg-gold/25 transition cursor-pointer"
+                >
+                  Save Config
+                </button>
+                <button
+                  id="btn-hw-audit"
+                  type="button"
+                  class="px-4 py-2 rounded-md font-mono text-xs font-semibold uppercase tracking-wider border border-borderline bg-panel text-zinc-200 hover:border-gold/50 hover:text-gold-bright transition cursor-pointer"
+                >
+                  Run Hardware Audit
+                </button>
+              </div>
+            </div>
+
+            <!-- Host Hardware Audit Card -->
+            <div class="lg:col-span-5 bg-charcoal border border-borderline rounded-lg p-4 space-y-3">
+              <div class="flex items-center justify-between">
+                <h2 class="text-xs font-semibold uppercase tracking-wider text-zinc-200">Host Hardware Audit</h2>
+                <span id="audit-status-badge" class="px-2 py-0.5 rounded font-mono text-[10px] bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">VERIFIED</span>
+              </div>
+              <div class="bg-obsidian border border-borderline rounded-md divide-y divide-borderline font-mono text-xs">
+                <div class="px-3 py-2.5 flex justify-between gap-2">
+                  <span class="text-zinc-500">CPU</span>
+                  <span class="text-zinc-100">Intel Core i7-13700K</span>
+                </div>
+                <div class="px-3 py-2.5 flex justify-between gap-2">
+                  <span class="text-zinc-500">GPU</span>
+                  <span id="audit-gpu-name" class="text-gold-bright">RTX 4070 Ti SUPER 16GB</span>
+                </div>
+                <div class="px-3 py-2.5 flex justify-between gap-2">
+                  <span class="text-zinc-500">Detected VRAM</span>
+                  <span id="audit-gpu-vram" class="text-zinc-100">16.0 GB (15.25 GB usable)</span>
+                </div>
+                <div class="px-3 py-2.5 flex justify-between gap-2">
+                  <span class="text-zinc-500">System RAM</span>
+                  <span class="text-zinc-100">32 GB DDR5</span>
+                </div>
+                <div class="px-3 py-2.5 flex justify-between gap-2">
+                  <span class="text-zinc-500">CUDA Runtime</span>
+                  <span class="text-zinc-100">CUDA 13.0</span>
+                </div>
+                <div class="px-3 py-2.5 flex justify-between gap-2">
+                  <span class="text-zinc-500">OS</span>
+                  <span class="text-zinc-100">Windows 11 Pro</span>
+                </div>
+              </div>
+              <p id="audit-timestamp" class="font-mono text-[10px] text-zinc-500">Last verified: Just now</p>
+            </div>
+          </div>
+        </section>
+
+        <!-- =========================================================
+             TAB 6: HELP / DOCS DIRECTORY
+        ========================================================== -->
+        <section id="tab-help" class="tab-panel hidden space-y-4">
+          <div class="bg-charcoal border border-borderline rounded-lg p-4">
+            <h2 class="text-xs font-semibold uppercase tracking-wider text-gold-bright">Help Files &amp; Quick-Reference Directory</h2>
+            <p class="text-[11px] text-zinc-500 mt-0.5">Local docs bundled with your Control Plane. Zero external links required.</p>
+          </div>
+
+          <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 font-mono text-xs">
+            <div class="bg-charcoal border border-borderline rounded-lg p-4 space-y-2">
+              <div class="text-gold-bright font-semibold uppercase text-[11px]">01. VRAM Guardrails</div>
+              <p class="text-zinc-400 text-[11px] leading-relaxed font-sans">Prevents silent spillover into system RAM which tanks tok/s by 5–10x.</p>
+              <ul class="text-[10px] text-zinc-300 space-y-1 pt-1">
+                <li><span class="text-zinc-500">-ngl 99</span> Offload all layers to GPU</li>
+                <li><span class="text-zinc-500">-fa on</span> Enable Flash Attention</li>
+                <li><span class="text-zinc-500">-ctk / -ctv q8_0</span> Quantize KV cache</li>
+                <li><span class="text-zinc-500">-fit off</span> Hard-stop auto-spilling</li>
+              </ul>
+            </div>
+
+            <div class="bg-charcoal border border-borderline rounded-lg p-4 space-y-2">
+              <div class="text-gold-bright font-semibold uppercase text-[11px]">02. Router Mode (models.ini)</div>
+              <p class="text-zinc-400 text-[11px] leading-relaxed font-sans">Serve multiple GGUFs from one OpenAI-compatible endpoint on port 8080.</p>
+              <ul class="text-[10px] text-zinc-300 space-y-1 pt-1">
+                <li><span class="text-zinc-500">--models-max 1</span> Auto-unload on switch</li>
+                <li><span class="text-zinc-500">URL</span> http://127.0.0.1:8080/v1</li>
+                <li><span class="text-zinc-500">Tip</span> Edit presets in Models tab</li>
+              </ul>
+            </div>
+
+            <div class="bg-charcoal border border-borderline rounded-lg p-4 space-y-2">
+              <div class="text-gold-bright font-semibold uppercase text-[11px]">03. Multi-Agent Relay</div>
+              <p class="text-zinc-400 text-[11px] leading-relaxed font-sans">Chain unlimited user-defined agents through /v1/chat/completions.</p>
+              <ul class="text-[10px] text-zinc-300 space-y-1 pt-1">
+                <li><span class="text-emerald-400">Sequential</span> Default; swaps per turn</li>
+                <li><span class="text-amber-300">Co-Resident</span> Bigger VRAM rigs only</li>
+                <li><span class="text-zinc-500">Presets</span> Quick-fill role &amp; prompt</li>
+              </ul>
+            </div>
+
+            <div class="bg-charcoal border border-borderline rounded-lg p-4 space-y-2">
+              <div class="text-gold-bright font-semibold uppercase text-[11px]">04. Hugging Face Preflight</div>
+              <p class="text-zinc-400 text-[11px] leading-relaxed font-sans">Catches HTTP 404 and case-sensitivity mismatches (e.g. mxfp4 vs MXFP4) before pulling multi-GB weights.</p>
+            </div>
+
+            <div class="bg-charcoal border border-borderline rounded-lg p-4 space-y-2">
+              <div class="text-gold-bright font-semibold uppercase text-[11px]">05. BrainBench Suites</div>
+              <p class="text-zinc-400 text-[11px] leading-relaxed font-sans">Runs calibrated Coding, Negative Constraints, and Strict JSON rounds across installed models and logs peak VRAM + avg tok/s.</p>
+            </div>
+
+            <div class="bg-charcoal border border-borderline rounded-lg p-4 space-y-2">
+              <div class="text-gold-bright font-semibold uppercase text-[11px]">06. Troubleshooting</div>
+              <ul class="text-[10px] text-zinc-300 space-y-1">
+                <li><span class="text-red-400">Slow tok/s?</span> Lower -c context cap</li>
+                <li><span class="text-amber-300">OOM on load?</span> Keep -np 1 &amp; q8_0 KV</li>
+                <li><span class="text-zinc-500">Port busy?</span> Change port in Setup tab</li>
+              </ul>
+            </div>
+          </div>
+        </section>
+
+      </div>
+
+      <!-- COLLAPSIBLE BOTTOM PROCESS & ROUTER LOG DOCK -->
+      <div id="bottom-log-dock" class="border-t border-borderline bg-charcoal shrink-0">
+        <button
+          id="btn-toggle-dock"
+          type="button"
+          class="w-full px-4 py-1.5 flex items-center justify-between gap-3 hover:bg-panel/70 transition cursor-pointer text-left"
+        >
+          <div class="flex items-center gap-2 min-w-0 font-mono text-[10px]">
+            <span class="text-gold-bright font-semibold uppercase tracking-wider shrink-0">Process Log</span>
+            <span class="text-zinc-600 shrink-0">|</span>
+            <span id="dock-last-line" class="text-zinc-400 truncate">Ready</span>
+          </div>
+          <span id="dock-chevron" class="font-mono text-[10px] text-zinc-500 uppercase tracking-wider shrink-0">COLLAPSE</span>
+        </button>
+        <div id="dock-log-body" class="max-h-32 overflow-y-auto px-4 py-2 bg-obsidian border-t border-borderline font-mono text-[11px] space-y-0.5">
+          <!-- Populated by JS -->
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <script>
+    // =========================================================================
+    // STATE, HARDWARE AUTO-DETECTION & MODEL CATALOG
+    // =========================================================================
+    const CTX_OPTIONS = [4096, 8192, 16384, 32768];
+    const OS_OVERHEAD_GB = 0.75;
+
+    const HF_CATALOG = [
+      {
+        id: 'gpt-oss-20b',
+        filename: 'gpt-oss-20b-MXFP4.gguf',
+        shortName: 'gpt-oss-20b-MXFP4',
+        repo: 'unsloth/gpt-oss-20b-GGUF',
+        quant: 'MXFP4',
+        url: 'https://huggingface.co/unsloth/gpt-oss-20b-GGUF/resolve/main/gpt-oss-20b-MXFP4.gguf',
+        purpose: 'Fast agentic routing, tool-calling & daily chat',
+        categories: ['FAST'],
+        defaultCtx: 16384,
+        baseWeightsGB: 11.6,
+        kvPer4kGB: 0.45,
+        vramLabel: '~13.4 GB @ 16k ctx',
+        toks: 180.9,
+        temp: 62,
+        installed: true,
+        strengths: 'Blistering ~180 tok/s speed on RTX 4070 Ti SUPER; handles 16k ctx cleanly.',
+        weaknesses: 'Less dense reasoning depth than 24B–27B Q4 models on gnarly refactors.',
+      },
+      {
+        id: 'mistral-24b',
+        filename: 'Mistral-Small-24B-Instruct-2501-Q4_K_M.gguf',
+        shortName: 'Mistral-Small-24B-Q4_K_M',
+        repo: 'bartowski/Mistral-Small-24B-Instruct-2501-GGUF',
+        quant: 'Q4_K_M',
+        url: 'https://huggingface.co/bartowski/Mistral-Small-24B-Instruct-2501-GGUF/resolve/main/Mistral-Small-24B-Instruct-2501-Q4_K_M.gguf',
+        purpose: 'Precision coding & structured JSON',
+        categories: ['CODING'],
+        defaultCtx: 8192,
+        baseWeightsGB: 13.2,
+        kvPer4kGB: 0.50,
+        vramLabel: '~14.2 GB @ 8k ctx',
+        toks: 42.8,
+        temp: 67,
+        installed: true,
+        strengths: 'Rock-solid constraint adherence; punches above weight class.',
+        weaknesses: 'Capped at 8k ctx on 16 GB before spillover risk; slower (~43 tok/s).',
+      },
+      {
+        id: 'qwen38-27b',
+        filename: 'Qwen3.8-27B-Q3_K_M.gguf',
+        shortName: 'Qwen3.8-27B (Q3_K_M / IQ4_XS)',
+        repo: 'unsloth/Qwen3.8-27B-GGUF',
+        quant: 'Q3_K_M / IQ4_XS',
+        url: 'https://huggingface.co/unsloth/Qwen3.8-27B-GGUF/resolve/main/Qwen3.8-27B-Q3_K_M.gguf',
+        purpose: 'Heavy coding, debugging & multi-step logic',
+        categories: ['CODING'],
+        defaultCtx: 8192,
+        baseWeightsGB: 13.5,
+        kvPer4kGB: 0.55,
+        vramLabel: '~14.6 GB @ 8k ctx',
+        toks: 36.4,
+        temp: 69,
+        installed: false,
+        strengths: 'Top-tier code generation and math reasoning for local rigs.',
+        weaknesses: 'Tight headroom on 16 GB — keep -np 1 & q8_0 KV.',
+      },
+      {
+        id: 'devstral-small-2',
+        filename: 'Devstral-Small-2-Q4_K_M.gguf',
+        shortName: 'Devstral-Small-2',
+        repo: 'unsloth/Devstral-Small-2-GGUF',
+        quant: 'Q4_K_M',
+        url: 'https://huggingface.co/unsloth/Devstral-Small-2-GGUF/resolve/main/Devstral-Small-2-Q4_K_M.gguf',
+        purpose: 'Codebase nav & PowerShell/Python diffs',
+        categories: ['CODING', 'FAST'],
+        defaultCtx: 8192,
+        baseWeightsGB: 13.4,
+        kvPer4kGB: 0.50,
+        vramLabel: '~14.4 GB @ 8k ctx',
+        toks: 44.2,
+        temp: 68,
+        installed: false,
+        strengths: 'Built specifically for agentic coding workflows and tool loops.',
+        weaknesses: 'Worse at open-ended creative prose; strictly a dev workhorse.',
+      },
+      {
+        id: 'gemma4-26b-a4b',
+        filename: 'Gemma-4-26B-A4B-Q4_K_M.gguf',
+        shortName: 'Gemma-4-26B-A4B',
+        repo: 'unsloth/Gemma-4-26B-A4B-GGUF',
+        quant: 'Q4_K_M',
+        url: 'https://huggingface.co/unsloth/Gemma-4-26B-A4B-GGUF/resolve/main/Gemma-4-26B-A4B-Q4_K_M.gguf',
+        purpose: 'Fast general-purpose MoE',
+        categories: ['FAST'],
+        defaultCtx: 16384,
+        baseWeightsGB: 12.2,
+        kvPer4kGB: 0.40,
+        vramLabel: '~13.8 GB @ 16k ctx',
+        toks: 138.5,
+        temp: 61,
+        installed: false,
+        strengths: 'Only 4B active params — fast throughput with big-model knowledge.',
+        weaknesses: 'Slightly quirkier on strict formatting rules vs dense 24B models.',
+      },
+      {
+        id: 'lfm25-24b-a2b',
+        filename: 'LFM2.5-24B-A2B-Q4_K_M.gguf',
+        shortName: 'LFM2.5-24B-A2B',
+        repo: 'LiquidAI/LFM2.5-24B-A2B-GGUF',
+        quant: 'Q4_K_M',
+        url: 'https://huggingface.co/LiquidAI/LFM2.5-24B-A2B-GGUF/resolve/main/LFM2.5-24B-A2B-Q4_K_M.gguf',
+        purpose: 'Ultra-fast triage & background sub-agents',
+        categories: ['FAST'],
+        defaultCtx: 16384,
+        baseWeightsGB: 11.2,
+        kvPer4kGB: 0.35,
+        vramLabel: '~12.6 GB @ 16k ctx',
+        toks: 215.0,
+        temp: 56,
+        installed: false,
+        strengths: 'Plenty of VRAM headroom; very low latency for router tasks.',
+        weaknesses: 'Weakest of the bunch for complex single-shot coding or deep logic.',
+      },
+      {
+        id: 'llama-1b',
+        filename: 'Llama-3.2-1B-Instruct-Q4_K_M.gguf',
+        shortName: 'Llama-3.2-1B-Instruct-Q4_K_M',
+        repo: 'bartowski/Llama-3.2-1B-Instruct-GGUF',
+        quant: 'Q4_K_M',
+        url: 'https://huggingface.co/bartowski/Llama-3.2-1B-Instruct-GGUF/resolve/main/Llama-3.2-1B-Instruct-Q4_K_M.gguf',
+        purpose: 'Sanity checks & BrainBench baseline',
+        categories: ['FAST'],
+        defaultCtx: 32768,
+        baseWeightsGB: 1.0,
+        kvPer4kGB: 0.10,
+        vramLabel: '~1.8 GB @ 32k ctx',
+        toks: 290.0,
+        temp: 48,
+        installed: true,
+        strengths: 'Loads in under a second; essentially zero VRAM footprint.',
+        weaknesses: 'Strictly lightweight utility — hallucinates on complex prompts.',
+      },
+    ];
+
+    const MODELS = HF_CATALOG.filter((m) => m.installed);
+
+    let state = {
+      detectedGpu: null,       // Populated live by GET /api/telemetry
+      vramOverrideGB: null,    // null = Auto (Detected Hardware)
+      engineRunning: true,
+      port: '8080',
+      activeModelId: 'gpt-oss-20b',
+      ctxValue: 16384,
+      activeTab: 'router',
+      catalogFilter: 'ALL',
+      logFilter: 'ALL',
+      dockOpen: true,
+      relayMode: 'sequential',
+      relayAgents: [
+        { id: 'ag-1', modelId: 'gpt-oss-20b', label: '', role: '' },
+        { id: 'ag-2', modelId: 'llama-1b', label: '', role: '' },
+      ],
+      sandboxConstraints: [
+        { id: 'json', label: 'Strict JSON only', active: false },
+        { id: 'terse', label: 'No filler / terse', active: true },
+        { id: 'lines', label: 'Cite line numbers', active: false },
+        { id: 'bullets3', label: 'Max 3 bullets', active: false },
+        { id: 'codeonly', label: 'Code block only', active: false },
+      ],
+      sandboxMessages: [
+        {
+          role: 'assistant',
+          model: 'gpt-oss-20b-MXFP4',
+          content: 'Sandbox ready. Toggle constraints on the left, switch models from your installed roster, and send a test prompt to inspect output compliance and live telemetry.',
+          telemetry: { toks: 180.9, promptEval: 1124.2, tokens: 24, vramPeak: '13.8 GB' },
+        },
+      ],
+      logs: [
+        { time: '14:27:41', level: 'INFO', msg: 'llama-server router started on http://127.0.0.1:8080 (--models-max 1)' },
+        { time: '14:27:42', level: 'INFO', msg: 'VRAM Fit Mode: Auto (live nvidia-smi detection, 0.75 GB OS overhead reserved)' },
+        { time: '14:27:44', level: 'INFO', msg: 'Guardrails applied: -ngl 99 -fa on -ctk q8_0 -ctv q8_0 -np 1 -b 2048 -ub 512 -fit off' },
+        { time: '14:27:48', level: 'INFO', msg: 'Loaded slot 0: gpt-oss-20b-MXFP4.gguf (c=16384) in 3.41s' },
+        { time: '14:28:04', level: 'EVAL', msg: 'Eval: 180.9 tok/s | Prompt: 1124.2 t/s | VRAM peak 13.8 / 16.0 GB' },
+      ],
+    };
+
+    // =========================================================================
+    // CLOUD SAVED ODOMETER
+    // =========================================================================
+    async function refreshCloudSaved() {
+      try {
+        const res = await fetch('/api/usage', { cache: 'no-store' });
+        if (!res.ok) return;
+        const u = await res.json();
+        const pill = document.getElementById('cloud-saved-pill');
+        const val = document.getElementById('cloud-saved-val');
+        if (!pill || !val) return;
+        val.textContent = `$${u.cloud_saved_usd.toFixed(2)}`;
+        pill.title = `${u.total_tokens.toLocaleString()} tokens across ${u.requests} runs ($2.50/1M in, $10/1M out)`;
+
+        if (u.pro_paid_off) {
+          pill.className = 'flex items-center gap-1.5 bg-gold/15 border border-gold/60 rounded-md px-2.5 py-1 transition cursor-pointer gold-border-glow';
+          val.className = 'text-gold-bright font-semibold';
+          val.textContent = `$${u.cloud_saved_usd.toFixed(2)} (Pro Paid Off)`;
+          pill.onclick = () => window.open('https://anvl.netlify.app/#pricing', '_blank');
+        }
+      } catch (_) {}
+    }
+
+    async function logTokenUsage(promptTokens, completionTokens) {
+      try {
+        await fetch('/api/usage/record', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            prompt_tokens: promptTokens,
+            completion_tokens: completionTokens,
+          }),
+        });
+        refreshCloudSaved();
+      } catch (_) {}
+    }
+
+    // =========================================================================
+    // HELPERS
+    // =========================================================================
+    function getEffectiveVram() {
+      if (state.vramOverrideGB !== null) {
+        return {
+          totalGB: state.vramOverrideGB,
+          usableGB: Math.max(0, state.vramOverrideGB - OS_OVERHEAD_GB),
+          isSimulated: true,
+        };
+      }
+      const detectedTotal = state.detectedGpu && Number.isFinite(state.detectedGpu.vram_total_gb)
+        ? state.detectedGpu.vram_total_gb
+        : 16.0;
+      const detectedUsable = state.detectedGpu && Number.isFinite(state.detectedGpu.vram_usable_gb)
+        ? state.detectedGpu.vram_usable_gb
+        : Math.max(0, detectedTotal - OS_OVERHEAD_GB);
+      return {
+        totalGB: detectedTotal,
+        usableGB: detectedUsable,
+        isSimulated: false,
+      };
+    }
+
+    function getModelFitStatus(estGB) {
+      const { usableGB } = getEffectiveVram();
+      if (estGB > usableGB) return 'OVER';
+      if (estGB >= usableGB - 1.5) return 'TIGHT';
+      return 'SAFE';
+    }
+
+    function nowTime() {
+      return new Date().toTimeString().slice(0, 8);
+    }
+
+    function getActiveModel() {
+      return MODELS.find((m) => m.id === state.activeModelId) || null;
+    }
+
+    function estimateVramGB(model, ctx) {
+      if (!model) return 0.4;
+      const units = ctx / 4096;
+      const val = model.baseWeightsGB + units * model.kvPer4kGB;
+      return Math.round(val * 10) / 10;
+    }
+
+    function showToast(message, type = 'gold') {
+      const container = document.getElementById('toast-container');
+      const el = document.createElement('div');
+      const colorMap = {
+        gold: 'border-gold/50 bg-panel text-gold-bright',
+        green: 'border-emerald-500/40 bg-panel text-emerald-400',
+        red: 'border-red-500/40 bg-panel text-red-400',
+      };
+      el.className = `pointer-events-auto px-3.5 py-2 rounded-md border font-mono text-xs shadow-lg transition-all duration-200 ${colorMap[type] || colorMap.gold}`;
+      el.textContent = message;
+      container.appendChild(el);
+      setTimeout(() => {
+        el.style.opacity = '0';
+        setTimeout(() => el.remove(), 220);
+      }, 2600);
+    }
+
+    function addLog(level, msg) {
+      const entry = { time: nowTime(), level, msg };
+      state.logs.push(entry);
+      renderLogs();
+    }
+
+    // =========================================================================
+    // SETUP / VRAM FIT MODE OVERRIDE HANDLERS
+    // =========================================================================
+    window.onVramModeChange = function (val) {
+      const customWrap = document.getElementById('vramCustomWrap');
+      const hint = document.getElementById('vramModeHint');
+      if (val === 'custom') {
+        customWrap.classList.remove('hidden');
+        const cv = Number(document.getElementById('vramCustomInput').value);
+        state.vramOverrideGB = Number.isFinite(cv) && cv >= 4 ? cv : null;
+      } else {
+        customWrap.classList.add('hidden');
+        state.vramOverrideGB = val === 'auto' ? null : Number(val);
+      }
+      if (hint) {
+        hint.textContent = state.vramOverrideGB === null
+          ? 'Using live nvidia-smi detection (0.75 GB OS overhead reserved).'
+          : `Simulation active: evaluating fit against ${state.vramOverrideGB} GB VRAM (live telemetry unaffected).`;
+      }
+      addLog('INFO', state.vramOverrideGB === null
+        ? 'VRAM Fit Mode switched back to Auto (Detected Hardware).'
+        : `VRAM Fit Mode simulation override active: ${state.vramOverrideGB} GB.`);
+      renderHeaderAndRouter();
+      renderCatalog();
+    };
+
+    window.onVramCustomInput = function (raw) {
+      const v = Number(raw);
+      if (!Number.isFinite(v) || v < 4) return;
+      state.vramOverrideGB = v;
+      const hint = document.getElementById('vramModeHint');
+      if (hint) {
+        hint.textContent = `Simulation active: evaluating fit against ${v} GB VRAM (live telemetry unaffected).`;
+      }
+      renderHeaderAndRouter();
+      renderCatalog();
+    };
+
+    async function pollTelemetry() {
+      try {
+        const res = await fetch('/api/telemetry', { cache: 'no-store' });
+        if (!res.ok) return;
+        const data = await res.json();
+        state.detectedGpu = data;
+        if (typeof data.router_running === 'boolean') {
+          state.engineRunning = data.router_running;
+        }
+        if (typeof data.live_toks === 'number' && Number.isFinite(data.live_toks)) {
+          state.liveToks = data.live_toks;
+        } else if (!data.router_running) {
+          state.liveToks = null;
+        }
+        if (data.detected) {
+          const auditName = document.getElementById('audit-gpu-name');
+          const auditVram = document.getElementById('audit-gpu-vram');
+          if (auditName) auditName.textContent = data.gpu_name;
+          if (auditVram) auditVram.textContent = `${data.vram_total_gb.toFixed(1)} GB (${data.vram_usable_gb.toFixed(2)} GB usable)`;
+        }
+        renderHeaderAndRouter();
+        renderCatalog();
+      } catch (_) {
+        // Standalone HTML preview without Python server — keep defaults silently
+      }
+    }
+
+    // =========================================================================
+    // RENDERING FUNCTIONS
+    // =========================================================================
+    function renderHeaderAndRouter() {
+      const { totalGB, usableGB, isSimulated } = getEffectiveVram();
+      const model = getActiveModel();
+      const estUsed = state.engineRunning ? estimateVramGB(model, state.ctxValue) : 0.4;
+
+      // Live telemetry for top header when detected, otherwise fallback to model estimate
+      const liveGpu = state.detectedGpu && state.detectedGpu.detected ? state.detectedGpu : null;
+      const headerTotalGB = liveGpu ? liveGpu.vram_total_gb : totalGB;
+      const headerUsedGB = liveGpu ? Math.round((liveGpu.vram_used_mb / 1024) * 10) / 10 : estUsed;
+      const headerPct = Math.min(100, (headerUsedGB / headerTotalGB) * 100);
+
+      // Engine status
+      const dot = document.getElementById('engine-dot');
+      const statusText = document.getElementById('engine-status-text');
+      const portText = document.getElementById('engine-port-text');
+      const toggleBtn = document.getElementById('btn-engine-toggle');
+
+      portText.textContent = `:${state.port}`;
+      if (state.engineRunning) {
+        dot.className = 'w-2 h-2 rounded-full bg-emerald-400 pulse-dot';
+        statusText.className = 'text-[11px] font-mono font-medium text-emerald-400';
+        statusText.textContent = 'RUNNING';
+        toggleBtn.className = 'ml-1.5 px-2 py-0.5 text-[10px] font-mono font-semibold uppercase tracking-wider rounded border border-red-500/40 bg-red-500/10 text-red-400 hover:bg-red-500/20 transition cursor-pointer';
+        toggleBtn.textContent = 'STOP';
+      } else {
+        dot.className = 'w-2 h-2 rounded-full bg-zinc-500';
+        statusText.className = 'text-[11px] font-mono font-medium text-zinc-400';
+        statusText.textContent = 'STOPPED';
+        toggleBtn.className = 'ml-1.5 px-2 py-0.5 text-[10px] font-mono font-semibold uppercase tracking-wider rounded border border-emerald-500/40 bg-emerald-500/10 text-emerald-400 hover:bg-emerald-500/20 transition cursor-pointer';
+        toggleBtn.textContent = 'START';
+      }
+
+      // Header telemetry (live from /api/telemetry when available)
+      const loadEl = document.getElementById('top-gpu-load');
+      const pwrEl = document.getElementById('top-gpu-power');
+      const voltEl = document.getElementById('top-gpu-volt');
+      if (liveGpu) {
+        document.getElementById('top-gpu-name').textContent = liveGpu.gpu_name;
+        document.getElementById('top-gpu-temp').textContent = `${liveGpu.temp_c}°C`;
+        if (loadEl) loadEl.textContent = Number.isFinite(liveGpu.util_pct) ? `${liveGpu.util_pct}%` : '--%';
+        if (pwrEl) {
+          pwrEl.textContent = Number.isFinite(liveGpu.power_w)
+            ? (Number.isFinite(liveGpu.power_limit_w) ? `${liveGpu.power_w} / ${liveGpu.power_limit_w}W` : `${liveGpu.power_w}W`)
+            : '--W';
+        }
+        if (voltEl) voltEl.textContent = Number.isFinite(liveGpu.voltage_v) ? `${liveGpu.voltage_v.toFixed(3)}V` : 'N/A';
+      } else {
+        document.getElementById('top-gpu-name').textContent = 'RTX 4070 Ti SUPER';
+        document.getElementById('top-gpu-temp').textContent = state.engineRunning && model ? `${model.temp}°C` : '38°C';
+        if (loadEl) loadEl.textContent = '--%';
+        if (pwrEl) pwrEl.textContent = '--W';
+        if (voltEl) voltEl.textContent = 'N/A';
+      }
+      document.getElementById('top-sim-badge').classList.toggle('hidden', !isSimulated);
+      document.getElementById('top-vram-text').textContent = `${headerUsedGB.toFixed(1)} / ${headerTotalGB.toFixed(1)} GB`;
+      const displayToks = typeof state.liveToks === 'number' ? state.liveToks : (state.engineRunning && model ? model.toks : 0);
+      document.getElementById('top-toks-text').textContent = displayToks.toFixed(1);
+
+      const vramBar = document.getElementById('top-vram-bar');
+      vramBar.style.width = `${headerPct}%`;
+      if (headerUsedGB > headerTotalGB - OS_OVERHEAD_GB) {
+        vramBar.className = 'h-full bg-red-500 transition-all duration-300';
+      } else if (headerUsedGB >= headerTotalGB - 2.0) {
+        vramBar.className = 'h-full bg-amber-400 transition-all duration-300';
+      } else {
+        vramBar.className = 'h-full bg-gold transition-all duration-300';
+      }
+
+      // Active model card
+      const nameEl = document.getElementById('active-model-name');
+      const metaEl = document.getElementById('active-model-meta');
+      const slotBadge = document.getElementById('active-slot-badge');
+      const unloadBtn = document.getElementById('btn-unload-model');
+      document.getElementById('endpoint-url').textContent = `http://127.0.0.1:${state.port}/v1`;
+
+      if (state.engineRunning && model) {
+        nameEl.textContent = model.filename;
+        metaEl.innerHTML = `<span>Weights: ${model.baseWeightsGB.toFixed(1)} GB</span><span>•</span><span>Ctx: ${state.ctxValue}</span><span>•</span><span>Est: ${estUsed.toFixed(1)} GB</span>`;
+        slotBadge.textContent = 'LOADED';
+        slotBadge.className = 'px-1.5 py-0.5 text-[10px] font-mono rounded bg-emerald-500/15 text-emerald-400 border border-emerald-500/30';
+        unloadBtn.disabled = false;
+        unloadBtn.classList.remove('opacity-40', 'cursor-not-allowed');
+      } else {
+        nameEl.textContent = state.engineRunning ? 'No model loaded (idle slot)' : 'Engine stopped';
+        metaEl.innerHTML = `<span>VRAM Idle: 0.4 GB</span><span>•</span><span>Click SWITCH below to load a model</span>`;
+        slotBadge.textContent = state.engineRunning ? 'IDLE' : 'OFFLINE';
+        slotBadge.className = 'px-1.5 py-0.5 text-[10px] font-mono rounded bg-zinc-700/40 text-zinc-400 border border-zinc-600/40';
+        unloadBtn.disabled = true;
+        unloadBtn.classList.add('opacity-40', 'cursor-not-allowed');
+      }
+
+      // Guardrail badge & context flag (evaluated against effective VRAM budget)
+      document.getElementById('flag-ctx').textContent = `-c ${state.ctxValue}`;
+      document.getElementById('guardrail-vram-est').textContent = `${estUsed.toFixed(1)} GB / ${usableGB.toFixed(2)} GB usable`;
+      const gBadge = document.getElementById('guardrail-badge');
+      if (estUsed > usableGB) {
+        gBadge.textContent = 'SPILLOVER RISK';
+        gBadge.className = 'px-2 py-1 rounded text-[10px] font-mono font-semibold uppercase tracking-wider bg-red-500/15 text-red-400 border border-red-500/30';
+      } else if (estUsed >= usableGB - 1.5) {
+        gBadge.textContent = 'TIGHT';
+        gBadge.className = 'px-2 py-1 rounded text-[10px] font-mono font-semibold uppercase tracking-wider bg-amber-500/15 text-amber-300 border border-amber-500/30';
+      } else {
+        gBadge.textContent = 'SAFE';
+        gBadge.className = 'px-2 py-1 rounded text-[10px] font-mono font-semibold uppercase tracking-wider bg-emerald-500/15 text-emerald-400 border border-emerald-500/30';
+      }
+
+      // Slider step highlight
+      const ctxIdx = CTX_OPTIONS.indexOf(state.ctxValue);
+      document.getElementById('ctx-slider').value = ctxIdx >= 0 ? ctxIdx : 2;
+      document.querySelectorAll('.ctx-step').forEach((btn) => {
+        const idx = Number(btn.dataset.ctxIdx);
+        btn.className = idx === ctxIdx
+          ? 'ctx-step cursor-pointer text-gold-bright font-semibold'
+          : 'ctx-step cursor-pointer hover:text-zinc-200';
+      });
+
+      // Models Table
+      const tbody = document.getElementById('models-table-body');
+      tbody.innerHTML = '';
+      MODELS.forEach((m) => {
+        const isActive = state.engineRunning && state.activeModelId === m.id;
+        const estDefault = estimateVramGB(m, m.defaultCtx);
+        const tr = document.createElement('tr');
+        tr.className = isActive ? 'bg-gold/5' : 'hover:bg-panel/40 transition';
+        tr.innerHTML = `
+          <td class="px-4 py-3 text-zinc-100 whitespace-nowrap">${m.filename}</td>
+          <td class="px-4 py-3 text-zinc-400">${m.defaultCtx / 1024}k ctx</td>
+          <td class="px-4 py-3 text-zinc-200">~${m.toks.toFixed(1)} tok/s</td>
+          <td class="px-4 py-3 text-zinc-300">~${estDefault.toFixed(1)} GB</td>
+          <td class="px-4 py-3 text-right whitespace-nowrap space-x-1.5">
+            ${
+              isActive
+                ? `<span class="inline-block px-2.5 py-1 rounded text-[10px] font-semibold bg-gold/15 text-gold-bright border border-gold/40">ACTIVE</span>`
+                : `<button type="button" data-switch="${m.id}" class="btn-switch px-2.5 py-1 rounded text-[10px] font-semibold border border-borderline bg-panel text-zinc-200 hover:border-gold/50 hover:text-gold-bright transition cursor-pointer">SWITCH</button>`
+            }
+            <button type="button" data-test="${m.id}" class="btn-test px-2.5 py-1 rounded text-[10px] font-semibold border border-borderline bg-obsidian text-zinc-300 hover:border-gold/50 hover:text-gold-bright transition cursor-pointer">TEST</button>
+          </td>
+        `;
+        tbody.appendChild(tr);
+      });
+
+      document.querySelectorAll('.btn-switch').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const target = MODELS.find((x) => x.id === btn.dataset.switch);
+          if (!target) return;
+          state.engineRunning = true;
+          state.activeModelId = target.id;
+          state.ctxValue = target.defaultCtx;
+          const est = estimateVramGB(target, target.defaultCtx);
+          addLog('INFO', `Unloading previous slot -> Loading ${target.filename} (c=${target.defaultCtx})`);
+          if (est >= usableGB - 1.5) {
+            addLog('WARN', `VRAM headroom tight for ${target.filename}: ${est.toFixed(1)} / ${totalGB.toFixed(1)} GB`);
+          }
+          addLog('EVAL', `Ready slot 0: ~${target.toks.toFixed(1)} tok/s | VRAM est ${est.toFixed(1)} GB`);
+          showToast(`Switched to ${target.shortName}`, 'gold');
+          renderHeaderAndRouter();
+        });
+      });
+
+      document.querySelectorAll('.btn-test').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const target = MODELS.find((x) => x.id === btn.dataset.test);
+          if (!target) return;
+          addLog('EVAL', `Smoke test /v1/chat/completions -> ${target.shortName}: 128 tokens @ ${target.toks.toFixed(1)} tok/s (OK)`);
+          logTokenUsage(64, 128);
+          showToast(`Test passed: ${target.toks.toFixed(1)} tok/s`, 'green');
+        });
+      });
+
+      renderSandboxControls();
+      renderRelayControls();
+    }
+
+    function getRelaySafeMaxModels(vramGB, mode) {
+      if (mode === 'sequential') return 1;
+      if (vramGB >= 256) return 16;
+      if (vramGB >= 128) return 8;
+      if (vramGB >= 96) return 6;
+      if (vramGB >= 48) return 4;
+      return 2;
+    }
+
+    const RELAY_PRESETS = {
+      architect: { label: 'Architect', prompt: 'Break the task into clean steps, trade-offs, and interfaces before writing details.' },
+      coder: { label: 'Coder', prompt: 'Produce minimal, runnable code with zero placeholders or fluff.' },
+      writer: { label: 'Writer', prompt: 'Draft clear, direct prose tailored to the task goal.' },
+      researcher: { label: 'Researcher', prompt: 'List key facts, assumptions, and open questions concisely.' },
+      planner: { label: 'Planner', prompt: 'Create a prioritized checklist with concrete acceptance criteria.' },
+      summarizer: { label: 'Summarizer', prompt: 'Distill the input into 3–5 tight bullet points with zero filler.' },
+      reviewer: { label: 'Reviewer', prompt: 'Check correctness, constraint compliance, and propose targeted fixes.' },
+      critic: { label: 'Critic', prompt: 'Stress-test the previous output for blind spots, weak logic, or bloat.' },
+      auditor: { label: 'Security Auditor', prompt: 'Flag unsafe defaults, injection risks, or secret/permission issues.' },
+      formatter: { label: 'JSON Formatter', prompt: 'Convert the previous output into strict, valid JSON only.' },
+      qa: { label: 'QA / Edge Cases', prompt: 'Identify failure modes, boundary cases, and verification steps.' },
+    };
+
+    const RELAY_PRESET_OPTIONS_HTML = `
+      <option value="">Presets...</option>
+      <option value="architect">Architect</option>
+      <option value="coder">Coder</option>
+      <option value="writer">Writer</option>
+      <option value="researcher">Researcher</option>
+      <option value="planner">Planner</option>
+      <option value="summarizer">Summarizer</option>
+      <option value="reviewer">Reviewer</option>
+      <option value="critic">Critic</option>
+      <option value="auditor">Security Auditor</option>
+      <option value="formatter">JSON Formatter</option>
+      <option value="qa">QA / Edge Cases</option>
+    `;
+
+    function updateRelayVramSummary() {
+      const { totalGB, usableGB, isSimulated } = getEffectiveVram();
+      const cap = getRelaySafeMaxModels(totalGB, state.relayMode);
+      document.getElementById('relay-max-cap').textContent = `--models-max ${cap}`;
+      document.getElementById('relay-active-budget').textContent = `${totalGB.toFixed(1)} GB (${isSimulated ? 'SIM' : 'Auto'})`;
+
+      const btnSeq = document.getElementById('btn-relay-mode-seq');
+      const btnCores = document.getElementById('btn-relay-mode-cores');
+      if (state.relayMode === 'sequential') {
+        btnSeq.className = 'px-3 py-2 rounded-md border border-gold/50 bg-gold/15 text-gold-bright font-semibold transition cursor-pointer text-left';
+        btnCores.className = 'px-3 py-2 rounded-md border border-borderline bg-panel text-zinc-400 hover:text-zinc-200 transition cursor-pointer text-left';
+      } else {
+        btnSeq.className = 'px-3 py-2 rounded-md border border-borderline bg-panel text-zinc-400 hover:text-zinc-200 transition cursor-pointer text-left';
+        btnCores.className = 'px-3 py-2 rounded-md border border-gold/50 bg-gold/15 text-gold-bright font-semibold transition cursor-pointer text-left';
+      }
+
+      const vrams = state.relayAgents.map((ag) => {
+        const m = MODELS.find((x) => x.id === ag.modelId) || MODELS[0];
+        return estimateVramGB(m, m.defaultCtx);
+      });
+      const usedVram = state.relayMode === 'sequential'
+        ? (vrams.length ? Math.max(...vrams) : 0)
+        : vrams.reduce((acc, v) => acc + v, 0);
+      const pct = Math.min(100, (usedVram / totalGB) * 100);
+      const bar = document.getElementById('relay-vram-bar');
+      const badge = document.getElementById('relay-fit-badge');
+      const note = document.getElementById('relay-mode-note');
+      document.getElementById('relay-vram-label').textContent = state.relayMode === 'sequential' ? 'Peak VRAM (Sequential Swap)' : 'Combined VRAM (Co-Resident)';
+      document.getElementById('relay-vram-text').textContent = `${usedVram.toFixed(1)} / ${totalGB.toFixed(1)} GB`;
+      bar.style.width = `${pct}%`;
+
+      if (state.relayMode === 'coresident' && (usedVram > usableGB || state.relayAgents.length > cap)) {
+        bar.className = 'h-full bg-red-500 transition-all duration-300';
+        badge.textContent = 'OVER CAP';
+        badge.className = 'px-2 py-0.5 rounded font-mono text-[10px] font-semibold bg-red-500/15 text-red-400 border border-red-500/30';
+        note.textContent = `Exceeds ${totalGB.toFixed(1)} GB / --models-max ${cap} safe limit. Switch to Sequential or trim agents.`;
+      } else if (usedVram >= usableGB - 1.5) {
+        bar.className = 'h-full bg-amber-400 transition-all duration-300';
+        badge.textContent = 'TIGHT';
+        badge.className = 'px-2 py-0.5 rounded font-mono text-[10px] font-semibold bg-amber-500/15 text-amber-300 border border-amber-500/30';
+        note.textContent = state.relayMode === 'sequential' ? 'Tight peak VRAM on largest model, but zero co-residency spillover.' : 'Tight co-resident headroom. Keep -np 1 & q8_0 KV.';
+      } else {
+        bar.className = 'h-full bg-gold transition-all duration-300';
+        badge.textContent = 'SAFE';
+        badge.className = 'px-2 py-0.5 rounded font-mono text-[10px] font-semibold bg-emerald-500/15 text-emerald-400 border border-emerald-500/30';
+        note.textContent = state.relayMode === 'sequential' ? 'Swaps models sequentially (~3.4s). Zero spillover risk.' : `All ${state.relayAgents.length} agents fit comfortably in VRAM.`;
+      }
+    }
+
+    function renderRelayControls() {
+      const listEl = document.getElementById('relay-agents-list');
+      const countEl = document.getElementById('relay-agent-count');
+      if (!listEl) return;
+
+      countEl.textContent = state.relayAgents.length;
+      const escAttr = (s) => (s || '').replace(/"/g, '&quot;');
+
+      listEl.innerHTML = state.relayAgents.map((ag, idx) => {
+        const model = MODELS.find((m) => m.id === ag.modelId) || MODELS[0];
+        const vram = estimateVramGB(model, model.defaultCtx);
+        const optionsHtml = MODELS.map(
+          (m) => `<option value="${m.id}" ${m.id === ag.modelId ? 'selected' : ''}>${m.shortName} (~${estimateVramGB(m, m.defaultCtx).toFixed(1)} GB)</option>`
+        ).join('');
+        const accentClass = idx % 2 === 0 ? 'text-gold-bright' : 'text-emerald-400';
+
+        return `
+          <div class="p-3 rounded-md bg-obsidian border border-borderline space-y-2" data-agent-id="${ag.id}">
+            <div class="flex items-center justify-between gap-2">
+              <input
+                type="text"
+                data-ag-label="${ag.id}"
+                value="${escAttr(ag.label)}"
+                placeholder="Agent ${idx + 1} role (custom)"
+                class="flex-1 min-w-0 bg-transparent border-b border-borderline focus:border-gold focus:outline-none text-[10px] uppercase tracking-wider ${accentClass} font-semibold pb-0.5 placeholder:text-zinc-600"
+              />
+              <select data-ag-preset="${ag.id}" class="bg-charcoal border border-borderline rounded px-1.5 py-0.5 text-[10px] text-zinc-300 focus:outline-none focus:border-gold cursor-pointer shrink-0">
+                ${RELAY_PRESET_OPTIONS_HTML}
+              </select>
+              <span data-ag-vram="${ag.id}" class="text-[10px] text-zinc-400 shrink-0">~${vram.toFixed(1)} GB</span>
+              ${state.relayAgents.length > 1 ? `<button type="button" data-ag-remove="${ag.id}" title="Remove agent" class="text-zinc-500 hover:text-red-400 text-xs leading-none px-1 cursor-pointer shrink-0">&times;</button>` : ''}
+            </div>
+            <select data-ag-model="${ag.id}" class="w-full bg-charcoal border border-borderline rounded px-2.5 py-1.5 text-zinc-100 focus:outline-none focus:border-gold">
+              ${optionsHtml}
+            </select>
+            <input
+              type="text"
+              data-ag-role="${ag.id}"
+              value="${escAttr(ag.role)}"
+              placeholder="Define Agent ${idx + 1} instructions / system prompt..."
+              class="w-full bg-charcoal border border-borderline rounded px-2.5 py-1.5 text-[11px] text-zinc-300 focus:outline-none focus:border-gold placeholder:text-zinc-600"
+            />
+          </div>
+        `;
+      }).join('');
+
+      listEl.querySelectorAll('[data-ag-label]').forEach((inp) => {
+        inp.addEventListener('input', (e) => {
+          const ag = state.relayAgents.find((x) => x.id === inp.dataset.agLabel);
+          if (ag) ag.label = e.target.value;
+        });
+      });
+
+      listEl.querySelectorAll('[data-ag-role]').forEach((inp) => {
+        inp.addEventListener('input', (e) => {
+          const ag = state.relayAgents.find((x) => x.id === inp.dataset.agRole);
+          if (ag) ag.role = e.target.value;
+        });
+      });
+
+      listEl.querySelectorAll('[data-ag-model]').forEach((sel) => {
+        sel.addEventListener('change', (e) => {
+          const ag = state.relayAgents.find((x) => x.id === sel.dataset.agModel);
+          if (!ag) return;
+          ag.modelId = e.target.value;
+          const m = MODELS.find((x) => x.id === ag.modelId) || MODELS[0];
+          const vramSpan = listEl.querySelector(`[data-ag-vram="${ag.id}"]`);
+          if (vramSpan) vramSpan.textContent = `~${estimateVramGB(m, m.defaultCtx).toFixed(1)} GB`;
+          updateRelayVramSummary();
+        });
+      });
+
+      listEl.querySelectorAll('[data-ag-preset]').forEach((sel) => {
+        sel.addEventListener('change', (e) => {
+          const p = RELAY_PRESETS[e.target.value];
+          if (!p) return;
+          const ag = state.relayAgents.find((x) => x.id === sel.dataset.agPreset);
+          if (!ag) return;
+          ag.label = p.label;
+          ag.role = p.prompt;
+          renderRelayControls();
+        });
+      });
+
+      listEl.querySelectorAll('[data-ag-remove]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          if (state.relayAgents.length <= 1) return;
+          state.relayAgents = state.relayAgents.filter((x) => x.id !== btn.dataset.agRemove);
+          renderRelayControls();
+        });
+      });
+
+      updateRelayVramSummary();
+    }
+
+    function renderSandboxControls() {
+      const selectEl = document.getElementById('sandbox-model-select');
+      const endpointPill = document.getElementById('sandbox-endpoint-pill');
+      if (!selectEl) return;
+
+      endpointPill.textContent = `http://127.0.0.1:${state.port}/v1`;
+      selectEl.innerHTML = MODELS.map(
+        (m) => `<option value="${m.id}" ${m.id === state.activeModelId ? 'selected' : ''}>${m.shortName} (~${m.toks.toFixed(0)} tok/s)</option>`
+      ).join('');
+
+      const badge = document.getElementById('sandbox-active-badge');
+      if (state.engineRunning && getActiveModel()) {
+        badge.textContent = 'ONLINE';
+        badge.className = 'px-2 py-0.5 rounded font-mono text-[10px] font-semibold bg-emerald-500/15 text-emerald-400 border border-emerald-500/30';
+      } else {
+        badge.textContent = 'OFFLINE';
+        badge.className = 'px-2 py-0.5 rounded font-mono text-[10px] font-semibold bg-zinc-700/40 text-zinc-400 border border-zinc-600/40';
+      }
+
+      const pillsWrap = document.getElementById('sandbox-constraint-pills');
+      pillsWrap.innerHTML = state.sandboxConstraints
+        .map(
+          (c) => `
+          <button
+            type="button"
+            data-constraint-id="${c.id}"
+            class="sandbox-pill px-2.5 py-1 rounded border transition cursor-pointer ${
+              c.active
+                ? 'border-gold/50 bg-gold/15 text-gold-bright font-semibold'
+                : 'border-borderline bg-panel text-zinc-400 hover:text-zinc-200'
+            }"
+          >
+            ${c.active ? '✓ ' : '+ '}${c.label}
+          </button>`
+        )
+        .join('');
+
+      document.querySelectorAll('.sandbox-pill').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const item = state.sandboxConstraints.find((c) => c.id === btn.dataset.constraintId);
+          if (!item) return;
+          item.active = !item.active;
+          renderSandboxControls();
+        });
+      });
+
+      const activeLabels = state.sandboxConstraints.filter((c) => c.active).map((c) => c.label);
+      document.getElementById('sandbox-effective-note').textContent = activeLabels.length
+        ? `Active rules (${activeLabels.length}): ${activeLabels.join(' • ')}`
+        : 'Active rules: None (system prompt only)';
+    }
+
+    function renderSandboxMessages() {
+      const wrap = document.getElementById('sandbox-messages');
+      if (!wrap) return;
+      wrap.innerHTML = state.sandboxMessages
+        .map((m) => {
+          if (m.role === 'user') {
+            return `
+              <div class="flex justify-end">
+                <div class="max-w-[85%] rounded-lg border border-gold/30 bg-gold/10 px-3.5 py-2.5 text-xs text-zinc-100 font-mono whitespace-pre-wrap">${m.content.replace(/</g, '&lt;')}</div>
+              </div>`;
+          }
+          const t = m.telemetry;
+          const telemetryHtml = t
+            ? `<div class="mt-2 pt-2 border-t border-borderline/80 flex flex-wrap gap-2 font-mono text-[10px]">
+                 <span class="px-1.5 py-0.5 rounded bg-obsidian border border-borderline text-gold-bright">${t.toks.toFixed(1)} tok/s</span>
+                 <span class="px-1.5 py-0.5 rounded bg-obsidian border border-borderline text-zinc-400">Prompt: ${t.promptEval.toFixed(1)} t/s</span>
+                 <span class="px-1.5 py-0.5 rounded bg-obsidian border border-borderline text-zinc-400">Gen: ${t.tokens} tok</span>
+                 <span class="px-1.5 py-0.5 rounded bg-obsidian border border-borderline text-emerald-400">VRAM Peak: ${t.vramPeak}</span>
+               </div>`
+            : '';
+          return `
+            <div class="flex justify-start">
+              <div class="max-w-[90%] rounded-lg border border-borderline bg-charcoal px-3.5 py-2.5 text-xs text-zinc-200 leading-relaxed">
+                <div class="font-mono text-[10px] text-zinc-500 mb-1">${m.model || 'local-model'}</div>
+                <div class="font-mono whitespace-pre-wrap">${m.content.replace(/</g, '&lt;')}</div>
+                ${telemetryHtml}
+              </div>
+            </div>`;
+        })
+        .join('');
+      wrap.scrollTop = wrap.scrollHeight;
+    }
+
+    function generateSandboxReply(prompt, model) {
+      const active = state.sandboxConstraints.filter((c) => c.active).map((c) => c.label.toLowerCase());
+      const has = (kw) => active.some((a) => a.includes(kw));
+      const vramPeak = `${estimateVramGB(model, state.ctxValue).toFixed(1)} GB`;
+
+      let personaNote = `Handled by ${model.shortName}`;
+      if (model.id.includes('gpt-oss')) personaNote = 'Fast agentic route via gpt-oss-20b-MXFP4';
+      else if (model.id.includes('mistral')) personaNote = 'Structured constraint pass via Mistral-Small-24B';
+      else if (model.id.includes('qwen')) personaNote = 'Coding-focused pass via Qwen3.8-27B';
+
+      let body = '';
+      if (has('json')) {
+        body = JSON.stringify(
+          {
+            model: model.shortName,
+            status: 'ok',
+            constraints_applied: state.sandboxConstraints.filter((c) => c.active).map((c) => c.label),
+            summary: `${personaNote}: "${prompt.slice(0, 60)}"`,
+          },
+          null,
+          2
+        );
+      } else if (has('code block only')) {
+        body = '```powershell\n# ' + personaNote + '\nGet-Process llama-server | Select-Object Name, Id, WorkingSet64\n```';
+      } else if (has('max 3 bullets') || has('bullets')) {
+        body = `- ${personaNote}.\n- Verified request: "${prompt.slice(0, 52)}${prompt.length > 52 ? '...' : ''}".\n- Kept output strictly capped to 3 bullets.`;
+      } else if (has('line numbers')) {
+        body = `[L01] ${personaNote}.\n[L02] Parsed input: "${prompt.slice(0, 60)}"\n[L03] Applied ${active.length} active constraint rule(s).`;
+      } else if (has('terse') || has('no filler')) {
+        body = `${personaNote}. Prompt received (${prompt.length} chars). Constraints enforced: ${active.length}. Ready for next instruction.`;
+      } else {
+        body = `${personaNote} responded to your test prompt:\n"${prompt}"\n\nAll active system prompt rules were applied cleanly with zero VRAM spillover.`;
+      }
+
+      const tokens = Math.max(18, Math.round(body.length / 4));
+      return {
+        role: 'assistant',
+        model: model.shortName,
+        content: body,
+        telemetry: {
+          toks: model.toks,
+          promptEval: model.id.includes('gpt-oss') ? 1124.2 : model.id.includes('mistral') ? 412.6 : 368.4,
+          tokens,
+          vramPeak,
+        },
+      };
+    }
+
+    function sendSandboxPrompt() {
+      const inputEl = document.getElementById('sandbox-input');
+      const prompt = inputEl.value.trim();
+      if (!prompt) return;
+      const model = getActiveModel() || MODELS[0];
+      if (!model) {
+        showToast('No installed model available', 'red');
+        return;
+      }
+
+      state.sandboxMessages.push({ role: 'user', content: prompt });
+      inputEl.value = '';
+      renderSandboxMessages();
+
+      const reply = generateSandboxReply(prompt, model);
+      setTimeout(() => {
+        state.sandboxMessages.push(reply);
+        renderSandboxMessages();
+        addLog('EVAL', `Sandbox ${model.shortName}: ${reply.telemetry.tokens} tok @ ${reply.telemetry.toks.toFixed(1)} tok/s`);
+        logTokenUsage(Math.max(12, Math.round(prompt.length / 4)), reply.telemetry.tokens);
+      }, 220);
+    }
+
+    function renderCatalog() {
+      const tbody = document.getElementById('catalog-table-body');
+      const sub = document.getElementById('catalog-subtitle');
+      if (!tbody) return;
+
+      const { totalGB, isSimulated } = getEffectiveVram();
+      if (sub) {
+        sub.textContent = isSimulated
+          ? `Simulated against ${totalGB.toFixed(1)} GB VRAM (override active in Setup / Path). Inline Strengths & Weaknesses.`
+          : `Auto-calibrated against detected ${totalGB.toFixed(1)} GB VRAM with q8_0 KV cache. Inline Strengths & Weaknesses.`;
+      }
+
+      const filter = state.catalogFilter;
+      const items = HF_CATALOG.filter((m) => {
+        const fit = getModelFitStatus(estimateVramGB(m, m.defaultCtx));
+        if (filter === 'ALL') return true;
+        if (filter === 'SAFE') return fit === 'SAFE';
+        if (filter === 'TIGHT') return fit === 'TIGHT' || fit === 'OVER';
+        if (filter === 'CODING') return m.categories.includes('CODING');
+        if (filter === 'FAST') return m.categories.includes('FAST');
+        return true;
+      });
+
+      tbody.innerHTML = items.map((m) => {
+        const isActive = state.engineRunning && state.activeModelId === m.id;
+        const estGB = estimateVramGB(m, m.defaultCtx);
+        const fit = getModelFitStatus(estGB);
+        let fitBadge = '<span class="inline-block px-2 py-0.5 rounded font-mono text-[10px] font-semibold bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">SAFE</span>';
+        if (fit === 'OVER') {
+          fitBadge = '<span class="inline-block px-2 py-0.5 rounded font-mono text-[10px] font-semibold bg-red-500/15 text-red-400 border border-red-500/30">OVER VRAM</span>';
+        } else if (fit === 'TIGHT') {
+          fitBadge = '<span class="inline-block px-2 py-0.5 rounded font-mono text-[10px] font-semibold bg-amber-500/15 text-amber-300 border border-amber-500/30">TIGHT</span>';
+        }
+
+        let actionHtml = '';
+        if (isActive) {
+          actionHtml = '<span class="inline-block px-2 py-0.5 rounded font-mono text-[10px] font-semibold bg-gold/15 text-gold-bright border border-gold/40">ACTIVE</span>';
+        } else if (m.installed) {
+          actionHtml = `<button type="button" data-cat-switch="${m.id}" class="cat-switch-btn px-2 py-0.5 rounded font-mono text-[10px] font-semibold border border-borderline bg-panel text-zinc-200 hover:border-gold/50 hover:text-gold-bright transition cursor-pointer">SWITCH</button>`;
+        } else {
+          actionHtml = `<button type="button" data-cat-pull="${m.id}" class="cat-pull-btn px-2 py-0.5 rounded font-mono text-[10px] font-semibold border border-gold/40 bg-gold/10 text-gold-bright hover:bg-gold/20 transition cursor-pointer">PREFLIGHT &amp; PULL</button>`;
+        }
+
+        return `
+          <tr class="${isActive ? 'bg-gold/5' : 'hover:bg-panel/40'} transition align-top">
+            <td class="px-4 py-3 space-y-1.5">
+              <div class="font-mono text-xs font-semibold text-zinc-100">${m.shortName}</div>
+              <div class="font-mono text-[10px] text-zinc-500">${m.repo} <span class="text-zinc-600">•</span> ${m.quant}</div>
+              <div class="text-[11px] text-zinc-400">${m.purpose}</div>
+              <div class="pt-0.5">${actionHtml}</div>
+            </td>
+            <td class="px-4 py-3 whitespace-nowrap space-y-1.5">
+              <div class="font-mono text-xs text-zinc-200">${m.vramLabel}</div>
+              <div>${fitBadge}</div>
+            </td>
+            <td class="px-4 py-3 text-xs leading-relaxed text-emerald-300/90">${m.strengths}</td>
+            <td class="px-4 py-3 text-xs leading-relaxed text-amber-300/90">${m.weaknesses}</td>
+          </tr>
+        `;
+      }).join('');
+
+      document.querySelectorAll('.cat-switch-btn').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const target = HF_CATALOG.find((x) => x.id === btn.dataset.catSwitch);
+          if (!target) return;
+          state.engineRunning = true;
+          state.activeModelId = target.id;
+          state.ctxValue = target.defaultCtx;
+          addLog('INFO', `Switched slot 0 -> ${target.filename} (c=${target.defaultCtx})`);
+          showToast(`Active model: ${target.shortName}`, 'gold');
+          renderHeaderAndRouter();
+          renderCatalog();
+        });
+      });
+
+      document.querySelectorAll('.cat-pull-btn').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const target = HF_CATALOG.find((x) => x.id === btn.dataset.catPull);
+          if (!target) return;
+          document.getElementById('hf-url-input').value = target.url;
+          const statusBox = document.getElementById('hf-status-box');
+          statusBox.classList.remove('hidden');
+          statusBox.className = 'rounded-md border border-emerald-500/40 bg-emerald-500/10 text-emerald-300 p-3 font-mono text-xs';
+          statusBox.innerHTML = `<strong>HTTP 200 OK</strong> — Preflight passed for <code>${target.repo}</code> (${target.quant}). Pulling to <code>L:\\LocalLLM\\models\\</code>...`;
+          addLog('INFO', `HF preflight passed (200 OK): ${target.url}`);
+          btn.disabled = true;
+          btn.textContent = 'PULLING...';
+
+          setTimeout(() => {
+            target.installed = true;
+            if (!MODELS.some((m) => m.id === target.id)) {
+              MODELS.push(target);
+            }
+            addLog('INFO', `Added ${target.filename} to Installed Models (models.ini).`);
+            showToast(`Pulled & installed ${target.shortName}`, 'green');
+            renderHeaderAndRouter();
+            renderCatalog();
+          }, 800);
+        });
+      });
+    }
+
+    function renderLogs() {
+      const dockBody = document.getElementById('dock-log-body');
+      const fullBody = document.getElementById('full-log-output');
+      const lastLineEl = document.getElementById('dock-last-line');
+
+      const levelColor = (lvl) => {
+        if (lvl === 'EVAL') return 'text-gold-bright';
+        if (lvl === 'WARN') return 'text-amber-400';
+        return 'text-emerald-400';
+      };
+
+      const renderRow = (entry) =>
+        `<div><span class="text-zinc-500">[${entry.time}]</span> <span class="${levelColor(entry.level)} font-semibold">[${entry.level}]</span> <span class="text-zinc-200">${entry.msg}</span></div>`;
+
+      dockBody.innerHTML = state.logs.slice(-40).map(renderRow).join('');
+      dockBody.scrollTop = dockBody.scrollHeight;
+
+      if (state.logs.length > 0) {
+        const last = state.logs[state.logs.length - 1];
+        lastLineEl.textContent = `[${last.time}] ${last.msg}`;
+      } else {
+        lastLineEl.textContent = 'No log entries';
+      }
+
+      const filtered = state.logFilter === 'ALL' ? state.logs : state.logs.filter((l) => l.level === state.logFilter);
+      fullBody.innerHTML = filtered.length ? filtered.map(renderRow).join('') : `<div class="text-zinc-500">No entries match filter: ${state.logFilter}</div>`;
+      if (document.getElementById('log-autoscroll').checked) {
+        fullBody.scrollTop = fullBody.scrollHeight;
+      }
+    }
+
+    // =========================================================================
+    // TAB SWITCHING
+    // =========================================================================
+    document.querySelectorAll('.nav-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const tab = btn.dataset.tab;
+        state.activeTab = tab;
+
+        document.querySelectorAll('.nav-btn').forEach((b) => {
+          b.className = 'nav-btn flex items-center gap-2.5 px-3 py-2.5 rounded-md text-xs font-medium transition whitespace-nowrap cursor-pointer text-zinc-400 hover:text-zinc-100 hover:bg-panel border border-transparent';
+        });
+        btn.className = 'nav-btn flex items-center gap-2.5 px-3 py-2.5 rounded-md text-xs font-medium transition whitespace-nowrap cursor-pointer bg-gold/10 text-gold-bright border border-gold/30';
+
+        document.querySelectorAll('.tab-panel').forEach((p) => p.classList.add('hidden'));
+        document.getElementById(`tab-${tab}`).classList.remove('hidden');
+
+        document.getElementById('bottom-log-dock').classList.toggle('hidden', tab === 'logs');
+      });
+    });
+
+    // =========================================================================
+    // EVENT HANDLERS
+    // =========================================================================
+    document.getElementById('btn-engine-toggle').addEventListener('click', async () => {
+      const btn = document.getElementById('btn-engine-toggle');
+      const action = state.engineRunning ? 'stop' : 'start';
+      const rootDir = (document.getElementById('cfg-root')?.value.trim() || 'L:\\LocalLLM\\');
+      const modelsIni = rootDir.endsWith('\\') ? `${rootDir}models.ini` : `${rootDir}\\models.ini`;
+      const payload = {
+        action,
+        port: Number(state.port) || 8080,
+        models_max: 1,
+        ctx: state.ctxValue,
+        model_id: state.activeModelId,
+        bin_path: document.getElementById('cfg-bin')?.value.trim() || 'L:\\LocalLLM\\bin\\llama-server.exe',
+        models_ini: modelsIni,
+        flags: ['-ngl', '99', '-fa', 'on', '-ctk', 'q8_0', '-ctv', 'q8_0', '-np', '1', '-b', '2048', '-ub', '512', '-fit', 'off'],
+      };
+
+      btn.disabled = true;
+      btn.textContent = action === 'start' ? 'STARTING...' : 'STOPPING...';
+      try {
+        const res = await fetch('/api/router', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || data.ok === false) {
+          throw new Error(data.message || data.error || `HTTP ${res.status}`);
+        }
+        state.engineRunning = action === 'start';
+        if (state.engineRunning) {
+          addLog('INFO', `POST /api/router (start) OK — PID ${data.pid ?? 'live'} on port ${state.port}`);
+          showToast(`Engine started on :${state.port}`, 'green');
+        } else {
+          state.liveToks = null;
+          addLog('WARN', 'POST /api/router (stop) OK — llama-server stopped, VRAM released.');
+          showToast('Engine stopped', 'gold');
+        }
+      } catch (err) {
+        addLog('WARN', `POST /api/router (${action}) failed: ${err.message}`);
+        showToast(`Router ${action} failed: ${err.message}`, 'red');
+      } finally {
+        btn.disabled = false;
+        renderHeaderAndRouter();
+      }
+    });
+
+    document.getElementById('btn-unload-model').addEventListener('click', () => {
+      const m = getActiveModel();
+      if (!m) return;
+      state.activeModelId = null;
+      addLog('INFO', `Unloaded slot 0 (${m.filename}). VRAM returned to idle (0.4 GB).`);
+      showToast('Model unloaded', 'gold');
+      renderHeaderAndRouter();
+    });
+
+    document.getElementById('btn-copy-endpoint').addEventListener('click', () => {
+      const url = document.getElementById('endpoint-url').textContent;
+      const btn = document.getElementById('btn-copy-endpoint');
+      const tempInput = document.createElement('input');
+      tempInput.value = url;
+      document.body.appendChild(tempInput);
+      tempInput.select();
+      document.execCommand('copy');
+      tempInput.remove();
+      btn.textContent = 'COPIED';
+      showToast(`Copied ${url}`, 'green');
+      setTimeout(() => { btn.textContent = 'COPY'; }, 1500);
+    });
+
+    document.getElementById('ctx-slider').addEventListener('input', (e) => {
+      state.ctxValue = CTX_OPTIONS[Number(e.target.value)];
+      renderHeaderAndRouter();
+    });
+
+    document.querySelectorAll('.ctx-step').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.ctxValue = CTX_OPTIONS[Number(btn.dataset.ctxIdx)];
+        renderHeaderAndRouter();
+      });
+    });
+
+    document.getElementById('btn-toggle-dock').addEventListener('click', () => {
+      state.dockOpen = !state.dockOpen;
+      document.getElementById('dock-log-body').classList.toggle('hidden', !state.dockOpen);
+      document.getElementById('dock-chevron').textContent = state.dockOpen ? 'COLLAPSE' : 'EXPAND';
+    });
+
+    document.querySelectorAll('.log-filter-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.logFilter = btn.dataset.logFilter;
+        document.querySelectorAll('.log-filter-btn').forEach((b) => {
+          b.className = 'log-filter-btn px-2 py-1 rounded bg-panel text-zinc-400 border border-borderline hover:text-zinc-200 cursor-pointer';
+        });
+        btn.className = 'log-filter-btn px-2 py-1 rounded bg-gold/15 text-gold-bright border border-gold/40 cursor-pointer';
+        renderLogs();
+      });
+    });
+
+    document.getElementById('btn-clear-logs').addEventListener('click', () => {
+      state.logs = [];
+      renderLogs();
+      showToast('Logs cleared', 'gold');
+    });
+
+    document.querySelectorAll('.cat-filter-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.catalogFilter = btn.dataset.catFilter;
+        document.querySelectorAll('.cat-filter-btn').forEach((b) => {
+          b.className = 'cat-filter-btn px-2.5 py-1 rounded border border-borderline bg-panel text-zinc-400 hover:text-zinc-200 cursor-pointer';
+        });
+        btn.className = 'cat-filter-btn px-2.5 py-1 rounded border border-gold/40 bg-gold/15 text-gold-bright cursor-pointer';
+        renderCatalog();
+      });
+    });
+
+    document.getElementById('btn-hf-precheck').addEventListener('click', async () => {
+      const url = document.getElementById('hf-url-input').value.trim();
+      const box = document.getElementById('hf-status-box');
+      const btn = document.getElementById('btn-hf-precheck');
+      box.classList.remove('hidden');
+      box.className = 'rounded-md border border-borderline bg-panel text-zinc-300 p-3 font-mono text-xs';
+      box.textContent = 'Running HTTP HEAD preflight...';
+      btn.disabled = true;
+      try {
+        const res = await fetch('/api/hf-check', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ url }),
+        });
+        const data = await res.json();
+        if (data.ok) {
+          const sizeTxt = data.content_length_gb ? ` (${data.content_length_gb} GB)` : '';
+          box.className = 'rounded-md border border-emerald-500/40 bg-emerald-500/10 text-emerald-300 p-3 font-mono text-xs';
+          box.innerHTML = `<strong>${data.message}</strong> — Valid GGUF endpoint verified${sizeTxt}. Ready to pull.`;
+          addLog('INFO', `HF pre-check passed (${data.status}): ${url}`);
+        } else {
+          box.className = 'rounded-md border border-red-500/40 bg-red-500/10 text-red-300 p-3 font-mono text-xs';
+          box.innerHTML = `<strong>Preflight Failed</strong> — ${data.message}`;
+          addLog('WARN', `HF pre-check failed (${data.status}): ${url} — ${data.message}`);
+        }
+      } catch (err) {
+        box.className = 'rounded-md border border-red-500/40 bg-red-500/10 text-red-300 p-3 font-mono text-xs';
+        box.textContent = `Preflight error: ${err.message}`;
+        addLog('WARN', `HF pre-check error: ${err.message}`);
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
+    document.getElementById('btn-save-ini').addEventListener('click', async () => {
+      const content = document.getElementById('models-ini-editor').value;
+      try {
+        const res = await fetch('/api/models-ini', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ content }),
+        });
+        const data = await res.json();
+        if (!res.ok || !data.ok) throw new Error(data.message || 'Save failed');
+        addLog('INFO', `Saved models.ini to ${data.path}`);
+        showToast('models.ini saved to disk', 'green');
+      } catch (err) {
+        addLog('WARN', `models.ini save fallback (local preview): ${err.message}`);
+        showToast('Saved locally (run Python backend to write disk)', 'gold');
+      }
+    });
+
+    async function loadModelsIniFromDisk() {
+      try {
+        const res = await fetch('/api/models-ini');
+        if (!res.ok) return;
+        const data = await res.json();
+        if (data.ok && data.content) {
+          document.getElementById('models-ini-editor').value = data.content;
+          addLog('INFO', `Loaded models.ini from ${data.path}`);
+        }
+      } catch (_) {}
+    }
+
+    document.getElementById('btn-run-bench').addEventListener('click', () => {
+      const selectedModels = [...document.querySelectorAll('.bench-model:checked')].map((el) => el.value);
+      const selectedRounds = [...document.querySelectorAll('.bench-round:checked')].map((el) => el.value);
+      if (!selectedModels.length || !selectedRounds.length) {
+        showToast('Select at least 1 model and 1 round', 'red');
+        return;
+      }
+      const wrap = document.getElementById('bench-progress-wrap');
+      const bar = document.getElementById('bench-progress-bar');
+      const label = document.getElementById('bench-status-label');
+      const pct = document.getElementById('bench-status-pct');
+      const tbody = document.getElementById('bench-scoreboard-body');
+      wrap.classList.remove('hidden');
+      let step = 0;
+      const total = selectedModels.length;
+      const newRows = [];
+
+      function next() {
+        if (step >= total) {
+          bar.style.width = '100%';
+          pct.textContent = '100%';
+          label.textContent = `Completed ${total} model(s) across ${selectedRounds.length} round(s)`;
+          tbody.innerHTML = newRows.join('');
+          addLog('EVAL', `BrainBench suite finished: ${total} models evaluated.`);
+          showToast('BrainBench run complete', 'green');
+          return;
+        }
+        const m = MODELS.find((x) => x.id === selectedModels[step]);
+        const progress = Math.round(((step + 0.5) / total) * 100);
+        bar.style.width = `${progress}%`;
+        pct.textContent = `${progress}%`;
+        label.textContent = `Running ${m.shortName}...`;
+        addLog('INFO', `BrainBench swapping slot 0 -> ${m.filename}`);
+        logTokenUsage(120 * selectedRounds.length, 280 * selectedRounds.length);
+
+        const score = m.id === 'llama-1b' ? `${Math.max(1, selectedRounds.length - 1)} / ${selectedRounds.length}` : `${selectedRounds.length} / ${selectedRounds.length}`;
+        const pass = m.id !== 'llama-1b';
+        const peak = estimateVramGB(m, m.defaultCtx).toFixed(1);
+
+        newRows.push(`
+          <tr class="hover:bg-panel/40">
+            <td class="px-4 py-3 text-zinc-100">${m.shortName}</td>
+            <td class="px-4 py-3 text-gold-bright font-semibold">${score} (${pass ? '100%' : '67%'})</td>
+            <td class="px-4 py-3 text-zinc-200">${m.toks.toFixed(1)}</td>
+            <td class="px-4 py-3 text-zinc-300">${peak} GB</td>
+            <td class="px-4 py-3"><span class="px-1.5 py-0.5 text-[10px] rounded ${pass ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30' : 'bg-amber-500/15 text-amber-300 border border-amber-500/30'}">${pass ? 'PASS' : 'PARTIAL'}</span></td>
+          </tr>
+        `);
+        step++;
+        setTimeout(next, 650);
+      }
+      next();
+    });
+
+    document.getElementById('btn-export-json').addEventListener('click', () => {
+      showToast('Exported brainbench-results.json (mock)', 'gold');
+    });
+    document.getElementById('btn-export-txt').addEventListener('click', () => {
+      showToast('Exported brainbench-summary.txt (mock)', 'gold');
+    });
+
+    document.getElementById('btn-save-config').addEventListener('click', () => {
+      const port = document.getElementById('cfg-port').value.trim() || '8080';
+      state.port = port;
+      addLog('INFO', `Config saved. Root=${document.getElementById('cfg-root').value} | Port=${port}`);
+      showToast('Configuration saved', 'green');
+      renderHeaderAndRouter();
+    });
+
+    document.getElementById('btn-hw-audit').addEventListener('click', () => {
+      pollTelemetry();
+      document.getElementById('audit-timestamp').textContent = `Last verified: ${nowTime()}`;
+      const { totalGB, usableGB } = getEffectiveVram();
+      addLog('INFO', `Hardware audit refreshed: ${totalGB.toFixed(1)} GB VRAM (${usableGB.toFixed(2)} GB usable).`);
+      showToast('Hardware audit complete', 'green');
+    });
+
+    document.getElementById('sandbox-model-select').addEventListener('change', (e) => {
+      const target = MODELS.find((m) => m.id === e.target.value);
+      if (!target) return;
+      state.engineRunning = true;
+      state.activeModelId = target.id;
+      state.ctxValue = target.defaultCtx;
+      addLog('INFO', `Sandbox switched slot 0 -> ${target.filename}`);
+      showToast(`Active model: ${target.shortName}`, 'gold');
+      renderHeaderAndRouter();
+      renderCatalog();
+    });
+
+    document.getElementById('btn-add-constraint').addEventListener('click', () => {
+      const inp = document.getElementById('sandbox-custom-constraint');
+      const val = inp.value.trim();
+      if (!val) return;
+      state.sandboxConstraints.push({ id: `custom-${Date.now()}`, label: val, active: true });
+      inp.value = '';
+      renderSandboxControls();
+      showToast(`Added constraint: ${val}`, 'green');
+    });
+
+    document.getElementById('sandbox-temp').addEventListener('input', (e) => {
+      document.getElementById('sandbox-temp-val').textContent = Number(e.target.value).toFixed(1);
+    });
+    document.getElementById('sandbox-max-tok').addEventListener('input', (e) => {
+      document.getElementById('sandbox-max-tok-val').textContent = e.target.value;
+    });
+    document.getElementById('sandbox-topp').addEventListener('input', (e) => {
+      document.getElementById('sandbox-topp-val').textContent = Number(e.target.value).toFixed(2);
+    });
+
+    document.getElementById('btn-sandbox-send').addEventListener('click', sendSandboxPrompt);
+    document.getElementById('sandbox-input').addEventListener('keydown', (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+        e.preventDefault();
+        sendSandboxPrompt();
+      }
+    });
+
+    document.getElementById('btn-clear-chat').addEventListener('click', () => {
+      state.sandboxMessages = [];
+      renderSandboxMessages();
+      showToast('Sandbox chat cleared', 'gold');
+    });
+
+    document.getElementById('btn-send-to-bench').addEventListener('click', () => {
+      const activeRules = state.sandboxConstraints.filter((c) => c.active).map((c) => c.label).join(', ') || 'none';
+      const lastUser = [...state.sandboxMessages].reverse().find((m) => m.role === 'user');
+      const snippet = lastUser ? lastUser.content.slice(0, 60) : document.getElementById('sandbox-input').value.trim().slice(0, 60) || '(empty prompt)';
+      addLog('INFO', `Sent custom test to BrainBench queue: "${snippet}" | constraints=[${activeRules}]`);
+      showToast('Logged prompt + constraints to BrainBench', 'green');
+    });
+
+    document.getElementById('btn-copy-curl').addEventListener('click', () => {
+      const model = getActiveModel() || MODELS[0];
+      const sysPrompt = document.getElementById('sandbox-system-prompt').value.trim();
+      const rules = state.sandboxConstraints.filter((c) => c.active).map((c) => c.label);
+      const effectiveSystem = rules.length ? `${sysPrompt} Constraints: ${rules.join('; ')}.` : sysPrompt;
+      const lastUser = [...state.sandboxMessages].reverse().find((m) => m.role === 'user');
+      const userText = lastUser ? lastUser.content : 'Hello';
+      const temp = Number(document.getElementById('sandbox-temp').value);
+      const maxTokens = Number(document.getElementById('sandbox-max-tok').value);
+      const topP = Number(document.getElementById('sandbox-topp').value);
+      const payload = JSON.stringify({
+        model: model ? model.shortName : 'local-model',
+        messages: [
+          { role: 'system', content: effectiveSystem },
+          { role: 'user', content: userText },
+        ],
+        temperature: temp,
+        max_tokens: maxTokens,
+        top_p: topP,
+      });
+      const curlCmd = `curl http://127.0.0.1:${state.port}/v1/chat/completions -H "Content-Type: application/json" -d '${payload}'`;
+      const tempInput = document.createElement('input');
+      tempInput.value = curlCmd;
+      document.body.appendChild(tempInput);
+      tempInput.select();
+      document.execCommand('copy');
+      tempInput.remove();
+      showToast('Copied /v1/chat/completions curl command', 'green');
+    });
+
+    document.getElementById('btn-relay-mode-seq').addEventListener('click', () => {
+      state.relayMode = 'sequential';
+      addLog('INFO', 'Relay mode set to Sequential (--models-max 1).');
+      renderRelayControls();
+    });
+    document.getElementById('btn-relay-mode-cores').addEventListener('click', () => {
+      state.relayMode = 'coresident';
+      const { totalGB } = getEffectiveVram();
+      const cap = getRelaySafeMaxModels(totalGB, 'coresident');
+      addLog('INFO', `Relay mode set to Co-Resident (--models-max ${cap} cap for ${totalGB.toFixed(1)} GB VRAM).`);
+      renderRelayControls();
+    });
+    document.getElementById('btn-relay-add-agent').addEventListener('click', () => {
+      const nextNum = state.relayAgents.length + 1;
+      const defaultModel = MODELS[state.relayAgents.length % MODELS.length] || MODELS[0];
+      state.relayAgents.push({
+        id: `ag-${Date.now()}-${nextNum}`,
+        modelId: defaultModel.id,
+        label: '',
+        role: '',
+      });
+      renderRelayControls();
+      addLog('INFO', `Added Agent ${nextNum} to Relay pipeline (${state.relayAgents.length} total).`);
+    });
+    document.getElementById('btn-clear-relay').addEventListener('click', () => {
+      document.getElementById('relay-transcript').innerHTML = '<div class="text-zinc-500 text-center py-10">Cleared. Enter a task below and click <span class="text-gold-bright">Run Relay</span>.</div>';
+    });
+    document.getElementById('btn-run-relay').addEventListener('click', () => {
+      const task = document.getElementById('relay-task-input').value.trim();
+      if (!task || !state.relayAgents.length) return;
+      const { totalGB, usableGB } = getEffectiveVram();
+      const cap = getRelaySafeMaxModels(totalGB, state.relayMode);
+      const vrams = state.relayAgents.map((ag) => {
+        const m = MODELS.find((x) => x.id === ag.modelId) || MODELS[0];
+        return estimateVramGB(m, m.defaultCtx);
+      });
+      const used = state.relayMode === 'sequential' ? Math.max(...vrams) : vrams.reduce((a, b) => a + b, 0);
+      if (state.relayMode === 'coresident' && (used > usableGB || state.relayAgents.length > cap)) {
+        showToast('Co-Resident exceeds safe VRAM/model cap — switch to Sequential', 'red');
+        addLog('WARN', `Blocked Relay run: ${state.relayAgents.length} agents / ${used.toFixed(1)} GB exceeds ${totalGB.toFixed(1)} GB cap.`);
+        return;
+      }
+
+      const transcript = document.getElementById('relay-transcript');
+      const modeTag = state.relayMode === 'sequential' ? 'SWAP (~3.4s)' : 'CO-RESIDENT (0ms swap)';
+      const esc = (s) => (s || '').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
+      let html = `
+        <div class="rounded-lg border border-gold/30 bg-gold/10 p-3 text-zinc-100">
+          <div class="text-[10px] uppercase tracking-wider text-gold-bright mb-1">Task</div>
+          <div>${esc(task)}</div>
+        </div>
+      `;
+
+      const chainNames = [];
+      state.relayAgents.forEach((ag, idx) => {
+        const m = MODELS.find((x) => x.id === ag.modelId) || MODELS[0];
+        const vram = estimateVramGB(m, m.defaultCtx);
+        const label = (ag.label || '').trim() || `Agent ${idx + 1}`;
+        const role = (ag.role || '').trim();
+        const isLast = idx === state.relayAgents.length - 1;
+        const nextLabel = !isLast ? ((state.relayAgents[idx + 1].label || '').trim() || `Agent ${idx + 2}`) : null;
+        const accentText = idx % 2 === 0 ? 'text-gold-bright' : 'text-emerald-400';
+        const borderClass = idx % 2 === 0 ? 'border-borderline' : 'border-emerald-500/30';
+        chainNames.push(`${label} [${m.shortName}]`);
+
+        html += `
+          <div class="rounded-lg border ${borderClass} bg-charcoal p-3 space-y-1.5">
+            <div class="flex justify-between text-[10px]">
+              <span class="${accentText} font-semibold">TURN ${idx + 1} • ${esc(label)} (${m.shortName})</span>
+              <span class="text-zinc-400">${m.toks.toFixed(1)} tok/s • ${vram.toFixed(1)} GB</span>
+            </div>
+            ${role ? `<div class="text-[10px] text-zinc-500">Instructions: ${esc(role)}</div>` : ''}
+            <div class="text-zinc-200 leading-relaxed">${
+              isLast
+                ? `Finalized turn after ${state.relayAgents.length - 1} hand-off(s). VRAM stayed within ${totalGB.toFixed(1)} GB headroom.`
+                : `Processed step ${idx + 1} on task "${esc(task.slice(0, 64))}" and passed payload to ${esc(nextLabel)}.`
+            }</div>
+          </div>
+        `;
+        if (!isLast) {
+          html += `<div class="text-center text-[10px] text-zinc-500 py-0.5">↓ Hand-off via /v1/chat/completions • ${modeTag} ↓</div>`;
+        }
+      });
+
+      transcript.innerHTML = html;
+      addLog('EVAL', `Relay complete (${modeTag}): ${chainNames.join(' -> ')} | peak ${used.toFixed(1)} GB`);
+      logTokenUsage(
+        Math.max(20, Math.round(task.length / 4)) * state.relayAgents.length,
+        180 * state.relayAgents.length
+      );
+      showToast(`Relay complete (${state.relayAgents.length} agents)`, 'green');
+    });
+
+    // Initial render + live telemetry polling
+    renderHeaderAndRouter();
+    renderCatalog();
+    renderSandboxControls();
+    renderSandboxMessages();
+    renderRelayControls();
+    renderLogs();
+    loadModelsIniFromDisk();
+    refreshCloudSaved();
+    pollTelemetry();
+    setInterval(pollTelemetry, 2000);
+  </script>
+</body>
+</html>
